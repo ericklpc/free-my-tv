@@ -676,6 +676,7 @@
     if (kind === 'action') return el('div', 'card lift action', '<span class="ico">↻</span>Nova curadoria pra você');
     var t = TITLES[item.id], cls = CARD[kind] || kind;
     var c = el('div', 'card lift ' + cls);
+    c.appendChild(el('div', 'sh'));                         // the focus shadow, drawn once (proto.css)
     var pic = el('div', 'pic');
     pic.style.backgroundImage = gradient(t);
     pic.appendChild(el('div', 't', esc(t.title)));
@@ -695,13 +696,26 @@
     else l2 = t.year + ' · ' + t.genres[0];
     if (l1 || l2) c.appendChild(el('div', 'cap', '<div class="l1">' + esc(l1) + '</div><div class="l2' + (l3 != null ? ' syn' : '') + '">' + esc(l2) + '</div>' +
       (l3 ? '<div class="l3">' + esc(l3) + '</div>' : '')));
-    loadArt(item.id, function (a) {
+    var show = function () { loadArt(item.id, function (a) {
       if (!a) return;
       // A wide card is 548 px (603 focused): w780 is enough, and a third of w1280's memory once decoded.
       var url = (cls === 'poster' || cls === 'chart') ? a.poster : (a.backdrop || '').replace('/t/p/w1280/', '/t/p/w780/');
       if (url) { pic.style.backgroundImage = 'url("' + url + '")'; pic.className += ' has'; }
-    });
+    }); };
+    // In a home row the art waits until the row comes near the screen (wakeRows); elsewhere it loads now.
+    if (artLater) artLater.push(show); else show();
     return c;
+  }
+  var artLater = null;
+  /** The art of the rows on screen and the next two: the rest of the home downloads and decodes nothing yet. */
+  function wakeRows() {
+    var from = H.zone === 'hero' ? 0 : Math.max(0, H.row - 1), to = (H.zone === 'hero' ? 0 : H.row) + 2;
+    for (var r = from; r <= to && r < H.rows.length; r++) {
+      var w = H.rows[r].art;
+      if (!w || !w.length) continue;
+      H.rows[r].art = [];
+      for (var i = 0; i < w.length; i++) w[i]();
+    }
   }
 
   // MARK: - Dynamic lists: Stremio's own catalogs (Cinemeta, IMDb-based), TMDB's charts for Brazil, and the
@@ -1326,7 +1340,10 @@
     var row = HOME.rows[r], R2 = H.rows[r], items = visible(r);
     R2.track.innerHTML = '';
     R2.cards = [];
-    for (var i = 0; i < items.length; i++) { var c = card(row.kind, items[i], i); R2.track.appendChild(c); R2.cards.push(c); }
+    artLater = R2.art = [];
+    try { for (var i = 0; i < items.length; i++) { var c = card(row.kind, items[i], i); R2.track.appendChild(c); R2.cards.push(c); } }
+    finally { artLater = null; }
+    if (state.screen === 'home') wakeRows();
     if (H.idx[r] >= items.length) H.idx[r] = Math.max(0, items.length - 1);
     if (R2.chips) for (i = 0; i < PICKS.length; i++) R2.chips.children[i].className = i === H.pick ? 'on' : '';
     R2.el.style.display = items.length ? '' : 'none';
@@ -1357,6 +1374,7 @@
 
   function paintHome() {
     if (state.screen !== 'home') return;
+    wakeRows();
     if (H.zone === 'hero') {
       translate($('#page'), 0, 0);
       setFocus($('#hero .buttons').children[H.btn]);
