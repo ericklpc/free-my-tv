@@ -27,9 +27,7 @@ targets:
     info:
       path: Sofa/Info.plist
       properties:
-        # ASCII only: the free account registers an App ID named after the app, and Apple refuses accents there.
-        CFBundleDisplayName: Sofa
-        CFBundleName: Sofa
+        CFBundleDisplayName: Sofá
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         SofaCommit: $(SOFA_COMMIT)
