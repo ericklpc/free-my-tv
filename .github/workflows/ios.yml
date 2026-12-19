@@ -1,0 +1,56 @@
+# Builds the iPad app (ios/) as an unsigned .ipa. AltStore signs it on the device. The app carries no keys: you
+# sign in to Stremio inside it, so the .ipa is safe to publish.
+name: iOS
+on:
+  push:
+    paths: ['ios/**', '.github/workflows/ios.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  ipa:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          brew install xcodegen
+          pod --version || sudo gem install cocoapods
+          xcodebuild -version
+      - name: Project
+        working-directory: ios
+        run: |
+          xcodegen generate
+          pod install --repo-update
+      - name: Build
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild -workspace Sofa.xcworkspace -scheme Sofa -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -archivePath build/Sofa.xcarchive \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} SOFA_COMMIT=${GITHUB_SHA::7} \
+            archive | tee build.log | grep -E "error:|warning: .*Sofa/Sources|\*\* ARCHIVE" || true
+          test -d build/Sofa.xcarchive/Products/Applications/Sofa.app || { grep -E "error" build.log | head -50; exit 1; }
+      - name: IPA
+        working-directory: ios
+        run: |
+          mkdir -p build/Payload
+          cp -R build/Sofa.xcarchive/Products/Applications/Sofa.app build/Payload/
+          cd build && zip -qry Sofa.ipa Payload && ls -lh Sofa.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sofa-ipa
+          path: ios/build/Sofa.ipa
+      # A prerelease, so it never becomes the "latest" release that TizenBrew reads.
+      - name: Prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete ipad --yes --cleanup-tag || true
+          gh release create ipad ios/build/Sofa.ipa --prerelease --target "$GITHUB_SHA" \
+            --title "Sofá para iPad (${GITHUB_SHA::7})" \
+            --notes "Build ${{ github.run_number }} de ${GITHUB_REF_NAME}. Instale com a AltStore: abra este .ipa no iPad e compartilhe com a AltStore."

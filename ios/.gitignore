@@ -1,0 +1,6 @@
+Sofa.xcodeproj/
+Sofa.xcworkspace/
+Pods/
+Podfile.lock
+build/
+Sofa/Info.plist
