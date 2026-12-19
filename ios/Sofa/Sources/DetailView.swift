@@ -60,8 +60,11 @@ struct DetailView: View {
             .ignoresSafeArea(edges: .top)
             .task {
                 guard Demo.screen?.hasSuffix("bottom") == true else { return }
-                try? await Task.sleep(nanoseconds: 9_000_000_000)
-                withAnimation { proxy.scrollTo("info", anchor: .bottom) }
+                // Again as the rows below load and push the bottom down.
+                for _ in 0..<4 {
+                    try? await Task.sleep(nanoseconds: 4_000_000_000)
+                    withAnimation { proxy.scrollTo("info", anchor: .bottom) }
+                }
             }
             }
         }

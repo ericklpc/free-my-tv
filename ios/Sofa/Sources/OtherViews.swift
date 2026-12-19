@@ -101,6 +101,9 @@ struct SettingsView: View {
     @AppStorage("subBg") private var subBg = 0
     @AppStorage("picksURL") private var picksURL = "https://ericklpc.github.io/free-my-tv/picks.json"
 
+    @State private var tmdbKey = ""
+    @State private var tmdbState = TMDB.key == nil ? "" : "Chave salva"
+
     private var version: String {
         let i = Bundle.main.infoDictionary ?? [:]
         return "\(i["CFBundleShortVersionString"] as? String ?? "1.0") (\(i["CFBundleVersion"] as? String ?? "?")) · \(i["SofaCommit"] as? String ?? "")"
@@ -156,6 +159,28 @@ struct SettingsView: View {
                     }
                 }
                 Text("Para mudar os addons, use o Stremio: o Sofá lê os mesmos da sua conta.").font(.footnote).foregroundColor(Theme.faint)
+            }
+            Section {
+                SecureField(TMDB.key == nil ? "Chave da API do TMDB" : "Chave salva (cole outra para trocar)", text: $tmdbKey)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                HStack {
+                    Button("Salvar chave") {
+                        let k = tmdbKey
+                        tmdbState = "Testando…"
+                        Task {
+                            let ok = await TMDB.test(k)
+                            tmdbState = ok ? "Chave salva" : "O TMDB recusou essa chave"
+                            if ok { tmdbKey = ""; Meta.cache = [:] }
+                        }
+                    }.disabled(tmdbKey.trimmingCharacters(in: .whitespaces).isEmpty)
+                    Spacer()
+                    Text(tmdbState).foregroundStyle(.secondary).font(.footnote)
+                }
+                if TMDB.key != nil {
+                    Button("Apagar chave", role: .destructive) { TMDB.key = nil; tmdbState = ""; Meta.cache = [:] }
+                }
+            } header: { Text("Textos em português") } footer: {
+                Text("Com a sua chave do TMDB (grátis em themoviedb.org → Configurações → API), sinopses, elenco com fotos, nomes dos episódios e trailers vêm em português. Fica só no Keychain deste iPad.")
             }
             Section("Curadoria") {
                 LabeledContent("Semana", value: model.picksWeek.isEmpty ? "ainda não carregou" : model.picksWeek.split(separator: "-").reversed().joined(separator: "/"))

@@ -121,7 +121,11 @@ enum Genres {
                       "Talk-Show": "Talk show", "Game-Show": "Game show", "News": "Notícias"]
     static func pt(_ s: String) -> String { map[s] ?? s }
     /// Back to Cinemeta's English name, for its genre catalogs.
-    static func en(_ s: String) -> String { map.first { $0.value == s && $0.key != "Science Fiction" }?.key ?? s }
+    static func en(_ s: String) -> String {
+        // TMDB's TV genres come in pairs ("Ação & Aventura"): the first half is enough for Cinemeta.
+        let first = s.components(separatedBy: " & ").first ?? s
+        return map.first { $0.value == first && $0.key != "Science Fiction" }?.key ?? first
+    }
 }
 
 enum Fmt {

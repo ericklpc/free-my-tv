@@ -19,7 +19,7 @@ struct Details {
 }
 
 enum Meta {
-    @MainActor private static var cache: [String: Details] = [:]
+    @MainActor static var cache: [String: Details] = [:]
 
     /// The public TMDB addon (the one Stremio lists), asked for pt-BR. Two config spellings, old and new.
     static let tmdbAddon = "https://94c8cb9f702d-tmdb-addon.baby-beamup.club"
@@ -66,6 +66,7 @@ enum Meta {
 
     /// An account addon that serves meta for IMDb ids (a TMDB addon in Portuguese, say), else the public one.
     private static func portuguese(_ type: String, _ id: String, addons: [Addon]) async -> (String, JSON)? {
+        if let m = await TMDB.meta(type, imdb: id, tmdb: nil), !(m["description"].string ?? "").isEmpty { return ("TMDB (sua chave)", m) }
         for a in addons where !a.isCinemeta && a.serves("meta", type: type, id: id) {
             if let o = await Net.get("\(a.base)/meta/\(type)/\(id).json", timeout: 8), let t = o["meta"]["description"].string, !t.isEmpty, looksPortuguese(t) {
                 return (a.name, o["meta"])
