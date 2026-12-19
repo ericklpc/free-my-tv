@@ -78,6 +78,8 @@ public final class Playback implements Player.Listener {
     private String preloaded;   // the stream prepared paused on the title's page, so OK only has to press play
     private int modeBefore = -1;
     private Tracks tracks = Tracks.EMPTY;
+    /** {pos, dur, buffered, playing}, taken on the main thread by watch: state() answers at once with it. */
+    private volatile String snapshot = "{}";
 
     public static void attach(Activity activity, WebView web) {
         final Playback p = new Playback(activity, web);
@@ -307,7 +309,9 @@ public final class Playback implements Player.Listener {
                 openedAt = 0;
                 emit(event("stall").put2("pos", player.getCurrentPosition()));
             }
-            main.postDelayed(this, 500);
+            snapshot = player == null ? "{}" : new J().put2("pos", player.getCurrentPosition()).put2("dur", player.getDuration())
+                    .put2("buffered", player.getBufferedPosition()).put2("playing", player.isPlaying()).toString();
+            main.postDelayed(this, 250);
         }
     };
 
@@ -458,19 +462,9 @@ public final class Playback implements Player.Listener {
             } });
         }
 
-        /** {pos, dur, buffered, playing}: the page asks four times a second while the controls show. */
-        @JavascriptInterface public String state() {
-            final J o = new J();
-            final Object lock = new Object();
-            final boolean[] done = {false};
-            main.post(new Runnable() { @Override public void run() {
-                if (player != null) o.put2("pos", player.getCurrentPosition()).put2("dur", player.getDuration())
-                        .put2("buffered", player.getBufferedPosition()).put2("playing", player.isPlaying());
-                synchronized (lock) { done[0] = true; lock.notify(); }
-            } });
-            synchronized (lock) { if (!done[0]) try { lock.wait(300); } catch (InterruptedException e) { /* answer with what there is */ } }
-            return o.toString();
-        }
+        /** {pos, dur, buffered, playing}: the page asks four times a second. The last snapshot (at most 250 ms old),
+         *  so the page never waits for the main thread. */
+        @JavascriptInterface public String state() { return snapshot; }
 
         private void run(final Runnable r) {
             main.post(new Runnable() { @Override public void run() { if (player != null) r.run(); } });

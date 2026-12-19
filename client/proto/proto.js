@@ -77,10 +77,51 @@
     x.ontimeout = x.onerror = function () { end(null); };
     x.send();
   }
+  // MARK: - What the last run learned, kept on this TV (sofa.keep): the art, the lists and Continue watching show
+  // at once on the next start, and the network only brings them up to date.
+  var KEEP = {v: 1, art: {}, titles: {}, rows: {}, cont: null}, keepTimer = 0, WEEK = 7 * 86400000;
+  try { var kept0 = JSON.parse(localStorage.getItem('sofa.keep') || 'null'); if (kept0 && kept0.v === 1) KEEP = kept0; } catch (e) {}
+  function keepSave() {
+    if (keepTimer) return;
+    keepTimer = setTimeout(function () {
+      keepTimer = 0;
+      var t = now(), k, used = {}, arts = [];
+      for (k in KEEP.rows) if (t - KEEP.rows[k].at > WEEK) delete KEEP.rows[k];
+      for (k in KEEP.art) if (t - KEEP.art[k].at > WEEK) delete KEEP.art[k]; else arts.push(k);
+      if (arts.length > 600) arts.sort(function (a, b) { return KEEP.art[a].at - KEEP.art[b].at; }).slice(0, arts.length - 600)
+        .forEach(function (a) { delete KEEP.art[a]; });
+      // Only the titles a kept list still shows.
+      for (k in KEEP.rows) KEEP.rows[k].items.forEach(function (it) { used[it.id] = 1; });
+      if (KEEP.cont) KEEP.cont.items.forEach(function (it) { used[it.id] = 1; });
+      for (k in KEEP.titles) if (!used[k]) delete KEEP.titles[k];
+      try { localStorage.setItem('sofa.keep', JSON.stringify(KEEP)); }
+      catch (e) { try { localStorage.removeItem('sofa.keep'); } catch (x) {} }   // full: start over next time
+    }, 3000);
+  }
+  function keepTitles(items) {
+    for (var i = 0; i < items.length; i++) if (TITLES[items[i].id]) KEEP.titles[items[i].id] = TITLES[items[i].id];
+  }
+  /** The titles of a kept list back into TITLES; false when one is missing (then the list waits for the network). */
+  function keptTitles(items) {
+    for (var i = 0; i < items.length; i++) {
+      var id = items[i].id;
+      if (!TITLES[id] && KEEP.titles[id]) TITLES[id] = KEEP.titles[id];
+      if (!TITLES[id]) return false;
+    }
+    return true;
+  }
+
   function loadArt(id, done) {
     var t = TITLES[id];
     if (art[id]) { done(art[id]); return; }
     if (!CFG.tmdbKey || !t.tmdb) { done(t.art || null); return; }
+    var k = KEEP.art[id];
+    if (k && now() - k.at < WEEK) {
+      if (k.d) t.desc = k.d;
+      if (k.s && !t.seasons) t.seasons = k.s;
+      done(art[id] = {backdrop: k.b, logo: k.l, poster: k.p, seasons: {}});
+      return;
+    }
     if (waiting[id]) { waiting[id].push(done); return; }
     waiting[id] = [done];
     var kind = t.type === 'series' ? 'tv' : 'movie';
@@ -101,6 +142,8 @@
         if (o.overview) t.desc = o.overview;
         if (o.seasons) t.seasons = o.seasons.filter(function (x) { return x.season_number > 0 && x.episode_count; })
           .map(function (x) { return x.episode_count; });
+        KEEP.art[id] = {at: now(), b: a.backdrop, l: a.logo, p: a.poster, d: o.overview || '', s: t.seasons || null};
+        keepSave();
       }
       art[id] = a;
       var list = waiting[id]; delete waiting[id];
@@ -654,7 +697,8 @@
       (l3 ? '<div class="l3">' + esc(l3) + '</div>' : '')));
     loadArt(item.id, function (a) {
       if (!a) return;
-      var url = (cls === 'poster' || cls === 'chart') ? a.poster : a.backdrop;
+      // A wide card is 548 px (603 focused): w780 is enough, and a third of w1280's memory once decoded.
+      var url = (cls === 'poster' || cls === 'chart') ? a.poster : (a.backdrop || '').replace('/t/p/w1280/', '/t/p/w780/');
       if (url) { pic.style.backgroundImage = 'url("' + url + '")'; pic.className += ' has'; }
     });
     return c;
@@ -706,7 +750,7 @@
     var t = TITLES[id];
     if (t.seasons) { done(); return; }
     t.seasons = [10];
-    if (t.tmdb && CFG.tmdbKey) { delete art[id]; loadArt(id, function () { done(); }); return; }
+    if (t.tmdb && CFG.tmdbKey) { delete art[id]; delete KEEP.art[id]; loadArt(id, function () { done(); }); return; }
     get(CINEMETA + '/meta/series/' + id + '.json', function (o) {
       var v = o && o.meta && o.meta.videos || [], n = [];
       for (var i = 0; i < v.length; i++) if (v[i].season > 0) n[v[i].season - 1] = Math.max(n[v[i].season - 1] || 0, v[i].episode);
@@ -715,13 +759,30 @@
     });
   }
 
+  function rowKey(src) { return src.addon || src.tmdb || src.cinemeta || ''; }
+  function ids(items) { return items.map(function (it) { return it.id; }).join(','); }
+  /** The list this row had last time, if all its titles were kept: shown now, refreshed by loadRow. */
+  function useKept(row) {
+    var k = row.source && !row.live && !row.cached && KEEP.rows[rowKey(row.source)];
+    if (!k || now() - k.at > WEEK || !keptTitles(k.items)) return false;
+    row.items = k.items;
+    row.cached = true;
+    return true;
+  }
   function loadRow(r) {
     var row = HOME.rows[r], src = row.source;
     if (!src || row.live) return;
+    if (useKept(row)) fillRow(r);
     function done(items) {
       if (!items || items.length < 8) return;              // a list of two isn't a list: keep the stand-ins
-      row.items = items.slice(0, row.limit || 20);
+      items = items.slice(0, row.limit || 20);
+      KEEP.rows[rowKey(src)] = {at: now(), items: items};
+      keepTitles(items);
+      keepSave();
+      var same = row.cached && ids(items) === ids(row.items);
+      row.items = items;
       row.live = true;
+      if (same) return;                                    // what's on screen already: no redraw
       var at = HOME.rows.indexOf(row);
       if (at < 0) return;                                  // another page is on screen now
       fillRow(at);
@@ -820,7 +881,15 @@
         out[i] = {id: it._id, s: ep ? +ep[1] : 0, e: ep ? +ep[2] : 0, posMs: st.timeOffset,
           progress: st.duration ? Math.min(1, st.timeOffset / st.duration) : 0,
           left: st.duration ? Math.max(1, Math.round((st.duration - st.timeOffset) / 60000)) : 0};
-        libraryTitle(it, function () { if (--left === 0) showLibrary(out); });
+        libraryTitle(it, function () {
+          if (--left) return;
+          var same = KEEP.cont && JSON.stringify(KEEP.cont.items) === JSON.stringify(out) && MAIN.rows[0].cached;
+          KEEP.cont = {at: now(), items: out};
+          keepTitles(out);
+          keepSave();
+          MAIN.rows[0].cached = false;
+          if (!same) showLibrary(out);
+        });
       });
     });
   }
@@ -840,20 +909,33 @@
       });
     });
   }
+  function contHero(c) {
+    return {id: c.id, cont: true, kicker: 'Continuar assistindo',
+      why: c.s ? 'T' + c.s + ' · E' + c.e + (c.left ? ' · ' + c.left + ' min restantes' : '') : c.left ? minutes(c.left) + ' restantes' : ''};
+  }
+  /** At the start, before the first paint: Continue watching and the lists as they were last time. */
+  function useKeptHome() {
+    var c = KEEP.cont;
+    if (c && c.items.length && (CFG.stremioAuthKey || '').trim() && keptTitles(c.items)) {
+      MAIN.rows[0].items = c.items;
+      MAIN.rows[0].cached = true;
+      MAIN.hero = MAIN.hero.filter(function (h) { return !h.cont; });
+      MAIN.hero.unshift(contHero(c.items[0]));
+    }
+    for (var i = 0; i < MAIN.rows.length; i++) useKept(MAIN.rows[i]);
+  }
   function showLibrary(items) {
     var row = MAIN.rows[0];
     row.items = items; row.live = true;
     if (!onHome()) {                                       // the home gets it when it's back on screen
       MAIN.hero = MAIN.hero.filter(function (h) { return !h.cont; });
-      if (items.length) MAIN.hero.unshift({id: items[0].id, cont: true, kicker: 'Continuar assistindo', why: ''});
+      if (items.length) MAIN.hero.unshift(contHero(items[0]));
       return;
     }
     fillRow(0);
     HOME.hero = HOME.hero.filter(function (h) { return !h.cont; });
     if (items.length) {
-      var c = items[0];
-      HOME.hero.unshift({id: c.id, cont: true, kicker: 'Continuar assistindo',
-        why: c.s ? 'T' + c.s + ' · E' + c.e + (c.left ? ' · ' + c.left + ' min restantes' : '') : c.left ? minutes(c.left) + ' restantes' : ''});
+      HOME.hero.unshift(contHero(items[0]));
       if (H.zone === 'hero') H.page = 0;
     }
     H.page = Math.min(H.page, HOME.hero.length - 1);
@@ -2151,6 +2233,7 @@
   function osd(on) {
     var o = $('#player .osd');
     o.className = 'osd' + (on ? ' on' : '');
+    if (on) renderOsd();
     clearTimeout(P.osdTimer);
     if (on && !P.paused) P.osdTimer = setTimeout(function () { if (!sheet.open && !P.tabs) { osd(false); repaint(); } }, 4500);
   }
@@ -2160,10 +2243,13 @@
     if (state.screen !== 'player') return;
     var pos = P.scrub ? P.scrub.to : P.pos;
     var pct = P.dur ? Math.min(1, pos / P.dur) : 0;
-    $('#player .bar .fill').style.width = (pct * 100) + '%';
-    $('#player .bar .head').style.left = (pct * 100) + '%';
-    $('#player .times .at').textContent = clock(pos) + (P.scrub ? (P.scrub.dir > 0 ? '  ▸▸' : '  ◂◂') : P.paused ? '  ❚❚' : '');
-    $('#player .times .left').textContent = '-' + clock(P.dur - pos);
+    // Hidden, the bar would still cost a layout four times a second over the film: osd(true) draws it on showing.
+    if (P.scrub || osdOn()) {
+      $('#player .bar .fill').style.width = (pct * 100) + '%';
+      $('#player .bar .head').style.left = (pct * 100) + '%';
+      $('#player .times .at').textContent = clock(pos) + (P.scrub ? (P.scrub.dir > 0 ? '  ▸▸' : '  ◂◂') : P.paused ? '  ❚❚' : '');
+      $('#player .times .left').textContent = '-' + clock(P.dur - pos);
+    }
     var pills = $('#player .pills'), want = pillNames();
     if (pills.children.length !== want.length) {
       pills.innerHTML = '';
@@ -2468,6 +2554,7 @@
   }
   window.addEventListener('resize', fit);
   fit();
+  useKeptHome();
   buildRows();
   loadAddons();
   loadLibrary();
