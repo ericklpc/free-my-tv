@@ -94,6 +94,16 @@ body { font-family: 'Inter', 'Helvetica Neue', Roboto, Arial, sans-serif; color:
 .card .cap .l2.syn { max-height: 60px; overflow: hidden; }
 .card .cap .l3 { font-size: 21px; font-weight: 600; color: rgba(255, 255, 255, 0.4); margin-top: 6px; }
 .card.focus .pic { -webkit-transform: scale(1.1); transform: scale(1.1); box-shadow: 0 28px 50px rgba(0, 0, 0, 0.7); }
+/* The focus shadow of the home's cards: its own layer that only fades and scales, so moving the focus doesn't repaint
+   a 50 px blur (the base shadow stays on .pic). Episode and cast cards keep the plain rule above. */
+.card.wide, .card.poster { position: relative; }
+.card .sh { position: absolute; left: 0; top: 0; border-radius: 14px; box-shadow: 0 28px 50px rgba(0, 0, 0, 0.7); opacity: 0;
+  -webkit-transition: opacity 0.2s; transition: opacity 0.2s; }
+.card.wide .sh { width: 548px; height: 308px; }
+.card.poster .sh, .card.chart .sh { width: 250px; height: 375px; }
+.card.chart .sh { left: 130px; }
+.card.focus .sh { opacity: 1; -webkit-transform: scale(1.1); transform: scale(1.1); }
+.card.focus .sh + .pic { box-shadow: 0 6px 16px rgba(0, 0, 0, 0.4); }
 .card.focus .cap { -webkit-transform: translateY(16px); transform: translateY(16px); }
 .card.focus .cap .l1 { color: #fff; }
 .card.focus .cap .l2 { color: rgba(255, 255, 255, 0.75); }

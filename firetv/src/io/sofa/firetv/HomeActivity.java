@@ -17,7 +17,6 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
-import android.util.Base64;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowManager;
@@ -31,7 +30,6 @@ import android.webkit.WebView;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -105,12 +103,24 @@ public class HomeActivity extends Activity {
 
     private boolean isHome() { return "io.sofa.firetv".equals(getPackageName()); }
 
-    /** The TV's apps with their banners, as the page wants them. Slow (it draws every banner): off the UI thread. */
-    private String buildApps() {
+    /**
+     * The TV's apps with their banners, as the page wants them. Each banner is a PNG file in the cache, named after the
+     * app's install time, so an app that didn't change keeps its file and its color from last time and only new or
+     * updated apps are drawn again; the page gets small file:// addresses instead of megabytes of base64.
+     * Off the UI thread.
+     */
+    private String buildApps(String previous) {
         PackageManager pm = getPackageManager();
         JSONArray out = new JSONArray();
-        Set<String> seen = new HashSet<String>();
+        Set<String> seen = new HashSet<String>(), files = new HashSet<String>();
         seen.add(getPackageName());
+        java.util.Map<String, JSONObject> before = new java.util.HashMap<String, JSONObject>();
+        try {
+            JSONArray old = new JSONArray(previous == null ? "[]" : previous);
+            for (int i = 0; i < old.length(); i++) { JSONObject o = old.optJSONObject(i); if (o != null) before.put(o.optString("icon"), o); }
+        } catch (Exception ignored) {}
+        File dir = bannersDir();
+        dir.mkdirs();
         for (String category : new String[] {Intent.CATEGORY_LEANBACK_LAUNCHER, Intent.CATEGORY_LAUNCHER}) {
             List<ResolveInfo> list = pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(category), 0);
             for (ResolveInfo r : list) {
@@ -120,18 +130,34 @@ public class HomeActivity extends Activity {
                     JSONObject o = new JSONObject();
                     o.put("id", a.packageName);
                     o.put("title", String.valueOf(r.loadLabel(pm)));
-                    Drawable art = a.loadBanner(pm);
-                    if (art == null) art = a.applicationInfo.loadBanner(pm);
-                    Bitmap banner = art != null ? draw(art, 640, 360) : null;
-                    o.put("color", banner != null ? edgeColor(banner) : "");
-                    o.put("banner", banner != null);
-                    o.put("icon", banner != null ? png(banner) : "");   // png() recycles it
+                    long stamp = pm.getPackageInfo(a.packageName, 0).lastUpdateTime;
+                    File file = new File(dir, a.packageName + "-" + stamp + ".png");
+                    String url = Uri.fromFile(file).toString();
+                    JSONObject kept = before.get(url);
+                    if (kept != null && file.exists()) {
+                        o.put("color", kept.optString("color")).put("banner", true).put("icon", url);
+                        files.add(file.getName());
+                    } else {
+                        Drawable art = a.loadBanner(pm);
+                        if (art == null) art = a.applicationInfo.loadBanner(pm);
+                        Bitmap banner = art != null ? draw(art, 640, 360) : null;
+                        o.put("color", banner != null ? edgeColor(banner) : "");
+                        boolean saved = banner != null && save(banner, file);   // save() recycles it
+                        o.put("banner", saved);
+                        o.put("icon", saved ? url : "");
+                        if (saved) files.add(file.getName());
+                    }
                     out.put(o);
                 } catch (Exception ignored) {}
             }
         }
+        // Banners of apps removed or updated since.
+        File[] all = dir.listFiles();
+        if (all != null) for (File f : all) if (!files.contains(f.getName())) f.delete();
         return out.toString();
     }
+
+    private File bannersDir() { return new File(getCacheDir(), "banners"); }
 
     private File appsFile() { return new File(getCacheDir(), "apps.json"); }
 
@@ -164,7 +190,7 @@ public class HomeActivity extends Activity {
         rebuilding = true;
         new Thread(new Runnable() { @Override public void run() {
             try {
-                String fresh = buildApps();
+                String fresh = buildApps(appsCache);
                 if (!fresh.equals(appsCache)) {
                     appsCache = fresh;
                     saveApps(fresh);
@@ -261,7 +287,7 @@ public class HomeActivity extends Activity {
         @JavascriptInterface public String apps() {
             String cached = appsCache;
             if (cached != null) return cached;
-            String fresh = buildApps();
+            String fresh = buildApps(null);
             saveApps(fresh);
             return appsCache = fresh;
         }
@@ -351,11 +377,18 @@ public class HomeActivity extends Activity {
         return b;
     }
 
-    /** A picture as a data: URL the page can show. */
-    private static String png(Bitmap b) {
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        b.compress(Bitmap.CompressFormat.PNG, 100, bytes);
-        b.recycle();
-        return "data:image/png;base64," + Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP);
+    /** A banner as a PNG file the page loads by its file:// address. */
+    private static boolean save(Bitmap b, File file) {
+        try {
+            FileOutputStream f = new FileOutputStream(file);
+            boolean ok = b.compress(Bitmap.CompressFormat.PNG, 100, f);
+            f.close();
+            return ok;
+        } catch (Exception e) {
+            file.delete();
+            return false;
+        } finally {
+            b.recycle();
+        }
     }
 }
