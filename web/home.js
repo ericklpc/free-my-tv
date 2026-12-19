@@ -908,7 +908,7 @@
       Stremio.list(kind).forEach(function (p) { add(Stremio.background(p), p.title); });
     });
     Data.showcase().forEach(function (p) {
-      if (p.backdrop && Data.appFor(p.app)) add(Data.image(p.backdrop, 'original'), p.title);
+      if (p.backdrop && Data.appFor(p.app)) add(Data.image(p.backdrop, TV.name === 'android' ? 'w1280' : 'original'), p.title);
     });
     return out;
   }
@@ -1100,8 +1100,8 @@
   setInterval(function () {
     renderClock();
     checkNight();
-    Data.refresh();
-    Stremio.refresh();
+    // Hidden (Sofá Player or another app in front): no downloads competing with the video. Coming back refreshes.
+    if (!document.hidden) { Data.refresh(); Stremio.refresh(); }
     if (!saverOn && !away && !document.hidden && !sheetOpen() && Date.now() - idleAt > SAVER_AFTER) showSaver();
     if (saverOn) tickSaverClock($('saver').querySelector('.clock'));
     // After a long idle, stop holding the panel on so Fire OS can sleep the screen; a press wakes and resumes.
