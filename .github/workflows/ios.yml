@@ -61,7 +61,7 @@ jobs:
           version = f"1.0.{run}"
           desc = "O Sofá Player no iPad: entre com a sua conta do Stremio e veja a curadoria da semana, o Continuar assistindo e os seus addons, com o player do VLC."
           app = {
-            "name": "Sofa", "bundleIdentifier": "io.sofa.player", "developerName": "Sofa",
+            "name": "Sofa", "bundleIdentifier": "io.sofa.player", "developerName": "Sofá",
             "subtitle": "Cliente do Stremio", "localizedDescription": desc, "iconURL": base + "icon.png",
             "tintColor": "#F05A96", "category": "entertainment", "screenshots": [],
             "versions": [{"version": version, "buildVersion": run, "date": date, "size": size,
