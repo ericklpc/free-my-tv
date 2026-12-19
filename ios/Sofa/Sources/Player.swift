@@ -287,6 +287,10 @@ struct PlayerView: View {
     }
 
     private func tick() {
+        if Demo.on && Int(Date().timeIntervalSince1970) % 2 == 0 {
+            Demo.log("player: estado \(pc.vlc.state.rawValue) tocando=\(pc.playing) \(Int(pc.time))s/\(Int(pc.length))s falhou=\(pc.failed) áudio=\(pc.audioTracks.map { $0.1 }) legendas=\(pc.subTracks.map { $0.1 }) tamanho=\(pc.vlc.videoSize)")
+        }
+        if Demo.on { return }       // the screenshots want the controls
         if controls && pc.playing && scrubbing == nil && Date() > hideAt { withAnimation { controls = false } }
         if Date().timeIntervalSince(savedAt) > 30 && pc.playing { save() }
     }

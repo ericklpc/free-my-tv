@@ -61,7 +61,7 @@ enum Settings {
 
 @MainActor
 final class AppModel: ObservableObject {
-    @Published var signedIn = Stremio.authKey != nil
+    @Published var signedIn = Demo.on ? Demo.screen != "login" : Stremio.authKey != nil
     @Published private(set) var addons: [Addon] = []
     @Published private(set) var rows: [Row] = []
     @Published private(set) var picksRow: Row?
@@ -97,11 +97,12 @@ final class AppModel: ObservableObject {
         compose()
         async let lib: Void = library.load()
         async let pk: Void = loadPicks()
-        if let list = try? await Stremio.addons(), !list.isEmpty { addons = list }
+        if !Demo.on, let list = try? await Stremio.addons(), !list.isEmpty { addons = list }
         await loadCatalogs()
         _ = await lib
         _ = await pk
         compose()
+        Demo.log("home: \(hero.count) destaques, picks \(picksRow?.items.count ?? 0) (semana \(picksWeek)), \(rows.count) linhas: " + rows.map { "\($0.title) (\($0.items.count))" }.joined(separator: ", "))
     }
 
     /// The week's picks (client/curation), published on GitHub Pages: no keys, the same list the TVs get.
@@ -196,6 +197,11 @@ final class AppModel: ObservableObject {
     // MARK: - Streams and subtitles
 
     func streams(type: String, videoId: String) async -> [Stream] {
+        if Demo.on {
+            let r = Ranking.rank(Demo.streams, Settings.caps)
+            Demo.log("fontes de \(videoId): " + r.map { "\($0.label) [\(Int($0.score))]" }.joined(separator: " | "))
+            return r
+        }
         let list = addons.filter { $0.serves("stream", type: type, id: videoId) }
         let all = await withTaskGroup(of: (Int, [Stream]).self, returning: [Stream].self) { g in
             for (i, a) in list.enumerated() {

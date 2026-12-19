@@ -34,10 +34,24 @@ final class Library: ObservableObject {
     private static func date(_ j: JSON) -> Date { j.string.flatMap { iso.date(from: $0) ?? ISO8601DateFormatter().date(from: $0) } ?? .distantPast }
 
     func load() async {
+        if Demo.on { return }
         guard let list = try? await Stremio.library() else { return }
         var map: [String: JSON] = [:]
         for it in list { if let id = it["_id"].string { map[id] = it } }
         items = map
+        rebuildResume()
+        loaded = true
+    }
+
+    func seedDemo() {
+        let now = Self.now()
+        let movie: JSON = ["_id": "tt0816692", "name": "Interstellar", "type": "movie", "removed": false, "temp": false,
+                           "poster": "https://images.metahub.space/poster/medium/tt0816692/img", "_mtime": .string(now),
+                           "state": ["timeOffset": 3_480_000, "duration": 10_140_000, "video_id": "tt0816692", "lastWatched": .string(now)]]
+        let show: JSON = ["_id": "tt0903747", "name": "Breaking Bad", "type": "series", "removed": false, "temp": false,
+                          "poster": "https://images.metahub.space/poster/medium/tt0903747/img", "_mtime": "2026-12-01T10:00:00.000Z",
+                          "state": ["timeOffset": 1_200_000, "duration": 2_820_000, "video_id": "tt0903747:2:3", "lastWatched": "2026-12-18T22:00:00.000Z"]]
+        items = ["tt0816692": movie, "tt0903747": show]
         rebuildResume()
         loaded = true
     }
@@ -107,7 +121,7 @@ final class Library: ObservableObject {
         it["_mtime"] = .string(Self.now())
         items[id] = it
         rebuildResume()
-        Task { _ = await Stremio.put([it]) }
+        if !Demo.on { Task { _ = await Stremio.put([it]) } }
     }
 
     func toggleSaved(_ item: Item) {

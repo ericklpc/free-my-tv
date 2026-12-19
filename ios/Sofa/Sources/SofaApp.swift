@@ -36,7 +36,10 @@ struct RootView: View {
         Group {
             if model.signedIn {
                 MainTabs()
-                    .task { await model.refresh() }
+                    .task {
+                        Demo.start(model)
+                        await model.refresh()
+                    }
             } else {
                 LoginView()
             }
@@ -54,9 +57,11 @@ struct RootView: View {
 }
 
 struct MainTabs: View {
+    @State private var homePath: [Item] = Demo.path
+
     var body: some View {
         TabView {
-            NavigationStack { HomeView() }
+            NavigationStack(path: $homePath) { HomeView() }
                 .tabItem { Label("Início", systemImage: "play.tv") }
             NavigationStack { SearchView() }
                 .tabItem { Label("Buscar", systemImage: "magnifyingglass") }
