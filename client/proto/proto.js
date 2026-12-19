@@ -77,10 +77,51 @@
     x.ontimeout = x.onerror = function () { end(null); };
     x.send();
   }
+  // MARK: - What the last run learned, kept on this TV (sofa.keep): the art, the lists and Continue watching show
+  // at once on the next start, and the network only brings them up to date.
+  var KEEP = {v: 1, art: {}, titles: {}, rows: {}, cont: null}, keepTimer = 0, WEEK = 7 * 86400000;
+  try { var kept0 = JSON.parse(localStorage.getItem('sofa.keep') || 'null'); if (kept0 && kept0.v === 1) KEEP = kept0; } catch (e) {}
+  function keepSave() {
+    if (keepTimer) return;
+    keepTimer = setTimeout(function () {
+      keepTimer = 0;
+      var t = now(), k, used = {}, arts = [];
+      for (k in KEEP.rows) if (t - KEEP.rows[k].at > WEEK) delete KEEP.rows[k];
+      for (k in KEEP.art) if (t - KEEP.art[k].at > WEEK) delete KEEP.art[k]; else arts.push(k);
+      if (arts.length > 600) arts.sort(function (a, b) { return KEEP.art[a].at - KEEP.art[b].at; }).slice(0, arts.length - 600)
+        .forEach(function (a) { delete KEEP.art[a]; });
+      // Only the titles a kept list still shows.
+      for (k in KEEP.rows) KEEP.rows[k].items.forEach(function (it) { used[it.id] = 1; });
+      if (KEEP.cont) KEEP.cont.items.forEach(function (it) { used[it.id] = 1; });
+      for (k in KEEP.titles) if (!used[k]) delete KEEP.titles[k];
+      try { localStorage.setItem('sofa.keep', JSON.stringify(KEEP)); }
+      catch (e) { try { localStorage.removeItem('sofa.keep'); } catch (x) {} }   // full: start over next time
+    }, 3000);
+  }
+  function keepTitles(items) {
+    for (var i = 0; i < items.length; i++) if (TITLES[items[i].id]) KEEP.titles[items[i].id] = TITLES[items[i].id];
+  }
+  /** The titles of a kept list back into TITLES; false when one is missing (then the list waits for the network). */
+  function keptTitles(items) {
+    for (var i = 0; i < items.length; i++) {
+      var id = items[i].id;
+      if (!TITLES[id] && KEEP.titles[id]) TITLES[id] = KEEP.titles[id];
+      if (!TITLES[id]) return false;
+    }
+    return true;
+  }
+
   function loadArt(id, done) {
     var t = TITLES[id];
     if (art[id]) { done(art[id]); return; }
     if (!CFG.tmdbKey || !t.tmdb) { done(t.art || null); return; }
+    var k = KEEP.art[id];
+    if (k && now() - k.at < WEEK) {
+      if (k.d) t.desc = k.d;
+      if (k.s && !t.seasons) t.seasons = k.s;
+      done(art[id] = {backdrop: k.b, logo: k.l, poster: k.p, seasons: {}});
+      return;
+    }
     if (waiting[id]) { waiting[id].push(done); return; }
     waiting[id] = [done];
     var kind = t.type === 'series' ? 'tv' : 'movie';
@@ -99,8 +140,11 @@
         var bds = (o.images && o.images.backdrops) || [];
         for (i = 0; i < bds.length; i++) if (bds[i].iso_639_1 == null) { a.backdrop = IMG + 'w1280' + bds[i].file_path; break; }
         if (o.overview) t.desc = o.overview;
+        if (o.original_language) t.lang = o.original_language;   // the audio to prefer (pickAudio, Ranking)
         if (o.seasons) t.seasons = o.seasons.filter(function (x) { return x.season_number > 0 && x.episode_count; })
           .map(function (x) { return x.episode_count; });
+        KEEP.art[id] = {at: now(), b: a.backdrop, l: a.logo, p: a.poster, d: o.overview || '', s: t.seasons || null};
+        keepSave();
       }
       art[id] = a;
       var list = waiting[id]; delete waiting[id];
@@ -200,7 +244,7 @@
     if (r && !r.ready) { if (done) r.wait.push(done); return; }
     r = R[key] = {ready: false, wait: done ? [done] : [], at: now()};
     function ready(list, error) {
-      r.rank = Ranking.rank(list, caps());
+      r.rank = Ranking.rank(list, caps(id));
       r.error = error || '';
       if (REAL) console.log('[streams] ' + key + ': ' + (error || list.length + ' fontes, ' + r.rank.play.length + ' tocam') +
         (r.rank.out.length ? ' · fora: ' + r.rank.out.slice(0, 4).map(function (o) { return o.why; }).join(' | ') : '') +
@@ -229,6 +273,56 @@
         }, 40000);
       });
     } else setTimeout(function () { ready(SAMPLE.streams(id)); }, Math.round(rnd(260, 680)));   // AIOStreams with a warm cache
+  }
+  // MARK: - Backup sources: torrents from a public addon (Torrentio by default, p2p_url), played without the debrid.
+  // On the Fire TV the app's own engine (Torrents.java) serves them on 127.0.0.1; on Samsung, a Stremio streaming
+  // server on the network (torrent_server), when there is one.
+
+  var P2P = (CFG.p2pUrl || '').trim().replace(/\/$/, '').replace(/\/(manifest\.json|configure)$/, ''), Q = {};
+  function torrentBase() {
+    if (!REAL || !P2P) return null;
+    if (window.Player.torrents) {
+      var o = null;
+      try { o = JSON.parse(window.Player.torrents() || 'null'); } catch (e) {}
+      return o ? {url: 'http://127.0.0.1:' + o.port, free: o.free} : null;
+    }
+    return CFG.torrentServer ? {url: CFG.torrentServer.replace(/\/$/, ''), free: 0} : null;
+  }
+  function p2p(id, s, e, done, wait) {
+    var tb = SET.p2p === 0 ? torrentBase() : null;
+    if (!tb) { done([]); return; }
+    if (TITLES[id].type === 'series' && !s) { var d = defaultEp(id); s = d.s; e = d.e; }
+    var key = videoId(id, s, e), q = Q[key];
+    if (q && q.ready && now() - q.at < 10 * 60000) { done(q.play); return; }
+    if (q && !q.ready) { q.wait.push(done); return; }
+    q = Q[key] = {ready: false, wait: [done], at: now(), play: []};
+    var finish = function (list) {
+      if (q.ready) return;
+      var c = caps(id);
+      c.p2pMaxGb = tb.free ? Math.max(0, tb.free / 1073741824 - 0.5) : 0;
+      var rk = Ranking.rankP2P(list, c);
+      q.play = rk.play; q.ready = true; q.at = now();
+      console.log('[p2p] ' + key + ': ' + list.length + ' fontes, ' + rk.play.length + ' tocam' +
+        (rk.out.length ? ' · fora: ' + rk.out.slice(0, 3).map(function (o) { return o.why; }).join(' | ') : ''));
+      var w = q.wait; q.wait = [];
+      for (var i = 0; i < w.length; i++) w[i](q.play);
+    };
+    // The menu doesn't wait forever for it.
+    if (wait) setTimeout(function () { if (!q.ready) { var w = q.wait; q.wait = []; for (var i = 0; i < w.length; i++) w[i]([]); } }, wait);
+    imdbId(id, function (imdb) {
+      if (!imdb) { finish([]); return; }
+      var vid = s ? imdb + ':' + s + ':' + e : imdb;
+      get(P2P + '/stream/' + (TITLES[id].type === 'series' ? 'series' : 'movie') + '/' + vid + '.json', function (o) {
+        var list = (o && o.streams || []).filter(function (x) { return x.infoHash; }).map(function (x) {
+          var st = Ranking.parse(x), tr = [];
+          for (var i = 0; i < (x.sources || []).length; i++) if (/^tracker:/.test(x.sources[i])) tr.push('tr=' + encodeURIComponent(x.sources[i].slice(8)));
+          st.p2p = true; st.cached = false;
+          st.url = tb.url + '/' + x.infoHash.toLowerCase() + '/' + (x.fileIdx != null ? x.fileIdx : -1) + (tr.length ? '?' + tr.slice(0, 20).join('&') : '');
+          return st;
+        });
+        finish(list);
+      }, 20000);
+    });
   }
   function imdbId(id, done) {
     var t = TITLES[id];
@@ -633,6 +727,7 @@
     if (kind === 'action') return el('div', 'card lift action', '<span class="ico">↻</span>Nova curadoria pra você');
     var t = TITLES[item.id], cls = CARD[kind] || kind;
     var c = el('div', 'card lift ' + cls);
+    c.appendChild(el('div', 'sh'));                         // the focus shadow, drawn once (proto.css)
     var pic = el('div', 'pic');
     pic.style.backgroundImage = gradient(t);
     pic.appendChild(el('div', 't', esc(t.title)));
@@ -652,12 +747,26 @@
     else l2 = t.year + ' · ' + t.genres[0];
     if (l1 || l2) c.appendChild(el('div', 'cap', '<div class="l1">' + esc(l1) + '</div><div class="l2' + (l3 != null ? ' syn' : '') + '">' + esc(l2) + '</div>' +
       (l3 ? '<div class="l3">' + esc(l3) + '</div>' : '')));
-    loadArt(item.id, function (a) {
+    var show = function () { loadArt(item.id, function (a) {
       if (!a) return;
-      var url = (cls === 'poster' || cls === 'chart') ? a.poster : a.backdrop;
+      // A wide card is 548 px (603 focused): w780 is enough, and a third of w1280's memory once decoded.
+      var url = (cls === 'poster' || cls === 'chart') ? a.poster : (a.backdrop || '').replace('/t/p/w1280/', '/t/p/w780/');
       if (url) { pic.style.backgroundImage = 'url("' + url + '")'; pic.className += ' has'; }
-    });
+    }); };
+    // In a home row the art waits until the row comes near the screen (wakeRows); elsewhere it loads now.
+    if (artLater) artLater.push(show); else show();
     return c;
+  }
+  var artLater = null;
+  /** The art of the rows on screen and the next two: the rest of the home downloads and decodes nothing yet. */
+  function wakeRows() {
+    var from = H.zone === 'hero' ? 0 : Math.max(0, H.row - 1), to = (H.zone === 'hero' ? 0 : H.row) + 2;
+    for (var r = from; r <= to && r < H.rows.length; r++) {
+      var w = H.rows[r].art;
+      if (!w || !w.length) continue;
+      H.rows[r].art = [];
+      for (var i = 0; i < w.length; i++) w[i]();
+    }
   }
 
   // MARK: - Dynamic lists: Stremio's own catalogs (Cinemeta, IMDb-based), TMDB's charts for Brazil, and the
@@ -706,7 +815,7 @@
     var t = TITLES[id];
     if (t.seasons) { done(); return; }
     t.seasons = [10];
-    if (t.tmdb && CFG.tmdbKey) { delete art[id]; loadArt(id, function () { done(); }); return; }
+    if (t.tmdb && CFG.tmdbKey) { delete art[id]; delete KEEP.art[id]; loadArt(id, function () { done(); }); return; }
     get(CINEMETA + '/meta/series/' + id + '.json', function (o) {
       var v = o && o.meta && o.meta.videos || [], n = [];
       for (var i = 0; i < v.length; i++) if (v[i].season > 0) n[v[i].season - 1] = Math.max(n[v[i].season - 1] || 0, v[i].episode);
@@ -715,13 +824,30 @@
     });
   }
 
+  function rowKey(src) { return src.addon || src.tmdb || src.cinemeta || ''; }
+  function ids(items) { return items.map(function (it) { return it.id; }).join(','); }
+  /** The list this row had last time, if all its titles were kept: shown now, refreshed by loadRow. */
+  function useKept(row) {
+    var k = row.source && !row.live && !row.cached && KEEP.rows[rowKey(row.source)];
+    if (!k || now() - k.at > WEEK || !keptTitles(k.items)) return false;
+    row.items = k.items;
+    row.cached = true;
+    return true;
+  }
   function loadRow(r) {
     var row = HOME.rows[r], src = row.source;
     if (!src || row.live) return;
+    if (useKept(row)) fillRow(r);
     function done(items) {
       if (!items || items.length < 8) return;              // a list of two isn't a list: keep the stand-ins
-      row.items = items.slice(0, row.limit || 20);
+      items = items.slice(0, row.limit || 20);
+      KEEP.rows[rowKey(src)] = {at: now(), items: items};
+      keepTitles(items);
+      keepSave();
+      var same = row.cached && ids(items) === ids(row.items);
+      row.items = items;
       row.live = true;
+      if (same) return;                                    // what's on screen already: no redraw
       var at = HOME.rows.indexOf(row);
       if (at < 0) return;                                  // another page is on screen now
       fillRow(at);
@@ -820,7 +946,15 @@
         out[i] = {id: it._id, s: ep ? +ep[1] : 0, e: ep ? +ep[2] : 0, posMs: st.timeOffset,
           progress: st.duration ? Math.min(1, st.timeOffset / st.duration) : 0,
           left: st.duration ? Math.max(1, Math.round((st.duration - st.timeOffset) / 60000)) : 0};
-        libraryTitle(it, function () { if (--left === 0) showLibrary(out); });
+        libraryTitle(it, function () {
+          if (--left) return;
+          var same = KEEP.cont && JSON.stringify(KEEP.cont.items) === JSON.stringify(out) && MAIN.rows[0].cached;
+          KEEP.cont = {at: now(), items: out};
+          keepTitles(out);
+          keepSave();
+          MAIN.rows[0].cached = false;
+          if (!same) showLibrary(out);
+        });
       });
     });
   }
@@ -840,20 +974,33 @@
       });
     });
   }
+  function contHero(c) {
+    return {id: c.id, cont: true, kicker: 'Continuar assistindo',
+      why: c.s ? 'T' + c.s + ' · E' + c.e + (c.left ? ' · ' + c.left + ' min restantes' : '') : c.left ? minutes(c.left) + ' restantes' : ''};
+  }
+  /** At the start, before the first paint: Continue watching and the lists as they were last time. */
+  function useKeptHome() {
+    var c = KEEP.cont;
+    if (c && c.items.length && (CFG.stremioAuthKey || '').trim() && keptTitles(c.items)) {
+      MAIN.rows[0].items = c.items;
+      MAIN.rows[0].cached = true;
+      MAIN.hero = MAIN.hero.filter(function (h) { return !h.cont; });
+      MAIN.hero.unshift(contHero(c.items[0]));
+    }
+    for (var i = 0; i < MAIN.rows.length; i++) useKept(MAIN.rows[i]);
+  }
   function showLibrary(items) {
     var row = MAIN.rows[0];
     row.items = items; row.live = true;
     if (!onHome()) {                                       // the home gets it when it's back on screen
       MAIN.hero = MAIN.hero.filter(function (h) { return !h.cont; });
-      if (items.length) MAIN.hero.unshift({id: items[0].id, cont: true, kicker: 'Continuar assistindo', why: ''});
+      if (items.length) MAIN.hero.unshift(contHero(items[0]));
       return;
     }
     fillRow(0);
     HOME.hero = HOME.hero.filter(function (h) { return !h.cont; });
     if (items.length) {
-      var c = items[0];
-      HOME.hero.unshift({id: c.id, cont: true, kicker: 'Continuar assistindo',
-        why: c.s ? 'T' + c.s + ' · E' + c.e + (c.left ? ' · ' + c.left + ' min restantes' : '') : c.left ? minutes(c.left) + ' restantes' : ''});
+      HOME.hero.unshift(contHero(items[0]));
       if (H.zone === 'hero') H.page = 0;
     }
     H.page = Math.min(H.page, HOME.hero.length - 1);
@@ -1244,7 +1391,10 @@
     var row = HOME.rows[r], R2 = H.rows[r], items = visible(r);
     R2.track.innerHTML = '';
     R2.cards = [];
-    for (var i = 0; i < items.length; i++) { var c = card(row.kind, items[i], i); R2.track.appendChild(c); R2.cards.push(c); }
+    artLater = R2.art = [];
+    try { for (var i = 0; i < items.length; i++) { var c = card(row.kind, items[i], i); R2.track.appendChild(c); R2.cards.push(c); } }
+    finally { artLater = null; }
+    if (state.screen === 'home') wakeRows();
     if (H.idx[r] >= items.length) H.idx[r] = Math.max(0, items.length - 1);
     if (R2.chips) for (i = 0; i < PICKS.length; i++) R2.chips.children[i].className = i === H.pick ? 'on' : '';
     R2.el.style.display = items.length ? '' : 'none';
@@ -1275,6 +1425,7 @@
 
   function paintHome() {
     if (state.screen !== 'home') return;
+    wakeRows();
     if (H.zone === 'hero') {
       translate($('#page'), 0, 0);
       setFocus($('#hero .buttons').children[H.btn]);
@@ -1415,7 +1566,7 @@
 
   // MARK: - Settings: Stremio's player settings (stremio-core's profile settings) and the account's addons
 
-  var SET = {binge: 0, notice: 0, intro: 0, seek: 0, maxRes: 0, hdr: 0, audioLang: 0, subLang: 0, subLang2: 0, subSize: 0, subBg: 0, rate: 0};
+  var SET = {binge: 0, notice: 0, intro: 0, seek: 0, maxRes: 0, hdr: 0, audioLang: 0, subLang: 0, subLang2: 0, subSize: 0, subBg: 0, rate: 0, subSync: 0, p2p: 0};
   try { var saved = JSON.parse(localStorage.getItem('sofa.proto.settings') || '{}'); for (var sk in saved) SET[sk] = saved[sk]; } catch (e) {}
   var OPTS = {
     binge: ['ligado', 'desligado'], notice: ['20 s antes do fim', '35 s antes do fim', '10 s antes do fim'],
@@ -1423,7 +1574,8 @@
     maxRes: ['automática (TV 1080p)', 'até 1080p', 'até 720p'], hdr: ['HDR10 quando houver', 'preferir SDR'],
     // Off like tvOS's Match Frame Rate: switching the TV to 24 Hz blanks the screen for a second or two at every start.
     rate: ['desligado', 'ligado (24p sem tremor, começa mais devagar)'],
-    audioLang: ['original', 'português'], subLang: ['português (Brasil)', 'português', 'inglês', 'desligadas'],
+    audioLang: ['original, depois inglês e português', 'português'], subSync: ['automática', 'desligada'],
+    p2p: ['quando o TorBox falhar', 'desligadas'], subLang: ['português (Brasil)', 'português', 'inglês', 'desligadas'],
     subLang2: ['inglês', 'português', 'nenhum'], subSize: ['médio', 'grande', 'pequeno'], subBg: ['contorno', 'caixa escura']
   };
   function opt(k) { return OPTS[k][SET[k] % OPTS[k].length]; }
@@ -1434,6 +1586,7 @@
       {head: 'Conta'},
       ro('Stremio', CFG.stremioAuthKey ? 'conectado' : 'sem login neste build'),
       ro('Debrid', 'TorBox · só fontes em cache'),
+      o('p2p', 'Fontes P2P de backup'),
       {a: 'Trakt', val: trakt ? 'conectado · scrobble ligado' : CFG.traktId ? 'conectar' : 'sem app no config', act: function () {
         if (trakt) { trakt = null; traktSave(); toast('Trakt desconectado'); openSettings(true); } else traktConnect();
       }},
@@ -1444,7 +1597,7 @@
       {head: 'Áudio'},
       o('audioLang', 'Idioma preferido'), ro('Saída', 'estéreo PCM (a TV não aceita surround)'),
       {head: 'Legendas'},
-      o('subLang', 'Idioma'), o('subLang2', 'Segundo idioma'), o('subSize', 'Tamanho'), o('subBg', 'Fundo'),
+      o('subLang', 'Idioma'), o('subLang2', 'Segundo idioma'), o('subSync', 'Sincronia'), o('subSize', 'Tamanho'), o('subBg', 'Fundo'),
       {head: 'Addons'}
     ];
     var names = ADDONS.length ? ADDONS : ['MyTrakt Sync', 'Stremboxd', 'Cinemeta', 'OpenSubtitles v3', 'AIOStreams'];
@@ -1464,8 +1617,9 @@
     if (keep) { sheet.i = i; renderSheet(); }
   }
   // What the ranking gets: the TV's measurements, narrowed by the settings.
-  function caps() {
+  function caps(id) {
     var c = {}; for (var k in CAPS) c[k] = CAPS[k];
+    c.lang = Ranking.lang(id && TITLES[id] && TITLES[id].lang || '');
     if (SET.maxRes === 1) c.limit = 1080;
     if (SET.maxRes === 2) { c.limit = 720; c.maxHeight = 720; }
     c.preferSdr = SET.hdr === 1;
@@ -1520,8 +1674,9 @@
     var s = r.rank.play[0];
     if (!s) {
       badges.innerHTML = '';
-      pick.textContent = r.error ? 'Sem fonte: ' + r.error :
-        r.rank.out.length + (r.rank.out.length === 1 ? ' fonte, nenhuma toca aqui: ' : ' fontes, nenhuma toca aqui: ') + r.rank.out[0].why;
+      pick.textContent = (r.error ? 'Sem fonte no TorBox: ' + r.error :
+        r.rank.out.length + (r.rank.out.length === 1 ? ' fonte, nenhuma toca aqui: ' : ' fontes, nenhuma toca aqui: ') + r.rank.out[0].why) +
+        (torrentBase() && SET.p2p === 0 ? ' · o play tenta o backup P2P' : '');
       return;
     }
     preload(D.id, continueOf(D.id) || D.item || {});
@@ -1733,14 +1888,24 @@
     }
   }
 
-  function sourceItems(r, current, pick) {
+  function via(s) { return s.p2p ? 'P2P (backup)' + (s.seeds ? ' · ' + s.seeds + ' seeds' : '') : '⚡ TorBox'; }
+  function sourceItems(r, current, pick, backup) {
     var items = [{head: 'Tocáveis nesta TV · melhor primeiro'}];
+    if (!r.rank.play.length) items.push({a: r.error ? 'TorBox: ' + r.error : 'Nada em cache no TorBox', off: true, act: function () {}});
     for (var i = 0; i < r.rank.play.length; i++) {
       var s = r.rank.play[i];
       items.push({a: Ranking.label(s), tag: i === 0 ? 'AUTO' : '', chk: s === current,
         b: s.source + ' · ' + s.codec + ' · ' + String(s.mbps).replace('.', ',') + ' Mbps · ' + s.group + (s.pt ? ' · áudio PT' : '') +
-           (Ranking.audioKind(s.audio[0]) === 'DTS' || Ranking.audioKind(s.audio[0]) === 'TrueHD' ? ' · áudio decodificado no app' : '') + ' · ⚡ TorBox',
+           (Ranking.audioKind(s.audio[0]) === 'DTS' || Ranking.audioKind(s.audio[0]) === 'TrueHD' ? ' · áudio decodificado no app' : '') + ' · ' + via(s),
         stream: s, act: function (it) { closeSheet(); pick(it.stream); }});
+    }
+    if (backup && backup.length) {
+      items.push({head: 'Backup sem debrid · P2P, mais lento pra começar'});
+      for (i = 0; i < backup.length && i < 8; i++) {
+        var b = backup[i];
+        items.push({a: Ranking.label(b), chk: b === current, b: (b.source || 'P2P') + ' · ' + b.group + (b.pt ? ' · áudio PT' : '') + ' · ' + via(b),
+          stream: b, act: function (it) { closeSheet(); pick(it.stream); }});
+      }
     }
     if (r.rank.out.length) {
       items.push({head: 'Fora · esta TV não toca bem'});
@@ -1754,7 +1919,7 @@
 
   function openSources(id, current, pick, s, e) {
     M.log.push({kind: 'menu', at: now(), id: id}); saveLog();
-    resolve(id, function (r) { openSheet('Fontes', sourceItems(r, current, pick)); }, s, e);
+    resolve(id, function (r) { p2p(id, s, e, function (list) { openSheet('Fontes', sourceItems(r, current, pick, list)); }, 8000); }, s, e);
   }
 
   // MARK: - Player (simulated video, real flow around it)
@@ -1775,6 +1940,9 @@
     P.savedAt = 0;
     if (t.type === 'series' && !P.pos && !REAL) P.pos = 30;        // so skip intro shows up soon in the demo
     loadSegments(id, P.s, P.e);
+    P.triedP2P = false;
+    // The film's own language (TMDB) for the audio: in time for the player's first choice, or a second look after.
+    if (REAL) loadArt(id, function () { if (P.id === id && P.tracks && !P.audioManual && state.screen === 'player') pickAudio(P.tracks.audio || []); });
     P.paused = false; P.started = false; P.zone = 'bar'; P.pill = 0; P.tabs = false; P.nextCount = 0;
     show('player');
     $('#player .frame').className = 'frame';
@@ -1790,7 +1958,19 @@
       P.stream = chosen || P.list[0];
       P.rec = {kind: 'play', at: t0, id: id, clicks: clicks, warm: !!warm, manual: !!chosen, kept: !chosen, fallbacks: 0, ttff: 0, real: REAL};
       if (REAL) {
-        if (!P.stream) { toast('Nenhuma fonte em cache que esta TV toque'); stopPlayer(); return; }
+        if (!P.stream) {
+          // Nothing from the debrid (TorBox down, or nothing cached): the backup sources, straight from the swarm.
+          P.triedP2P = true;
+          p2p(id, P.s, P.e, function (list) {
+            if (state.screen !== 'player' || P.id !== id) return;
+            if (!list.length) { toast(r.error ? 'Sem fonte: ' + r.error : 'Nenhuma fonte que esta TV toque'); stopPlayer(); return; }
+            P.list = list.slice(0, 6); P.stream = P.list[0];
+            toast('TorBox sem fontes agora: indo pelo backup P2P');
+            loadSubs(P.stream, id, P.s, P.e);
+            openNative(P.pos);
+          });
+          return;
+        }
         openNative(P.pos);
         return;
       }
@@ -1813,13 +1993,16 @@
   function openNative(fromSec) {
     var st = P.stream;
     if (st.subsWait) { withSubs(st, function () { if (state.screen === 'player' && P.stream === st) openNative(fromSec); }); return; }
-    preloadKey = ''; P.subPicked = false;
+    preloadKey = ''; P.subPicked = false; P.audioPicked = false; P.audioManual = false;
+    stopExt();
     document.body.className = 'native';
     $('#player .subs').textContent = '';
     $('#player .subs').className = 'subs size' + SET.subSize + ' bg' + SET.subBg;
     P.tracks = null; P.started = false;
     var s = P.stream;
-    window.Player.open(JSON.stringify({url: s.url, startMs: Math.round(fromSec * 1000), subtitles: s.subs || [], matchRate: SET.rate === 1, uhd: s.res >= 2160}));
+    // OpenSubtitles' files are drawn by the page (useExt), so the player only gets the file's own tracks.
+    window.Player.open(JSON.stringify({url: s.url, startMs: Math.round(fromSec * 1000), subtitles: [], matchRate: SET.rate === 1, uhd: s.res >= 2160,
+      audioLangs: audioOrder(P.t), p2p: !!s.p2p}));
   }
 
   // External subtitles for a stream, fetched while pre-resolving so they're there at OK. OpenSubtitles ranks them
@@ -1832,9 +2015,13 @@
     if (st.videoSize) extra.push('videoSize=' + st.videoSize);
     if (st.filename) extra.push('filename=' + encodeURIComponent(st.filename));
     get('https://opensubtitles-v3.strem.io/subtitles/' + type + '/' + videoId(id, s, e) + (extra.length ? '/' + extra.join('&') : '') + '.json', function (o) {
-      var all = o && o.subtitles || [], out = [], want = [['pob', 'pt-BR', 'Português (Brasil)'], ['por', 'pt', 'Português'], ['eng', 'en', 'English']];
+      // A few of each: the auto-sync tries them and keeps the one that fits the film best (Stremio's "best").
+      var all = o && o.subtitles || [], out = [], want = [['pob', 'pt-BR', 'Português (Brasil)', 3], ['por', 'pt', 'Português', 2], ['eng', 'en', 'English', 2]];
       for (var w = 0; w < want.length; w++) {
-        for (var i = 0; i < all.length; i++) if (all[i].lang === want[w][0]) { out.push({url: all[i].url, lang: want[w][1], label: want[w][2] + ' · OpenSubtitles'}); break; }
+        for (var i = 0, n = 0; i < all.length && n < want[w][3]; i++) if (all[i].lang === want[w][0]) {
+          n++;
+          out.push({url: all[i].url, lang: want[w][1], label: want[w][2] + (n > 1 ? ' ' + n : '') + ' · OpenSubtitles'});
+        }
       }
       st.subs = out;
       var w = st.subsWait; st.subsWait = null;
@@ -1869,7 +2056,8 @@
       withSubs(st, function () {
         if (preloadKey !== key || state.screen === 'player') return;
         console.log('[player] preload ' + videoId(id, s, e) + ' · ' + Ranking.label(st));
-        window.Player.preload(JSON.stringify({url: st.url, startMs: Math.round(startMs), subtitles: st.subs || [], matchRate: SET.rate === 1, uhd: st.res >= 2160}));
+        window.Player.preload(JSON.stringify({url: st.url, startMs: Math.round(startMs), subtitles: [], matchRate: SET.rate === 1, uhd: st.res >= 2160,
+          audioLangs: audioOrder(t)}));
       });
     };
     preloadTimer = setTimeout(go, 1200);
@@ -1917,9 +2105,15 @@
       if (P.s && hasNext()) nextEpisode(); else stopPlayer();
     } else if (ev.type === 'tracks') {
       P.tracks = ev;
-      if (!P.subPicked) pickSubtitle(ev.text || []);
+      ev.text = (ev.text || []).concat(extEntries());
+      if (!P.audioPicked) pickAudio(ev.audio || []);
+      if (!P.subPicked) pickSubtitle(ev.text);
     } else if (ev.type === 'cues') {
-      $('#player .subs').innerHTML = ev.text ? '<span>' + esc(ev.text).replace(/\n/g, '<br>') + '</span>' : '';
+      if (P.ext) return;   // the page draws the external one itself
+      var ct = Subs.clean(ev.text);
+      $('#player .subs').innerHTML = ct ? '<span>' + esc(ct).replace(/\n/g, '<br>') + '</span>' : '';
+    } else if (ev.type === 'refcue') {
+      if (P.ref) P.ref.cues.push({a: ev.ms, b: ev.ms + Math.max(300, ev.dur || 2000)});
     } else if (ev.type === 'warm') {
       M.warm = ev.ms;
     }
@@ -1953,7 +2147,178 @@
     }
     if (!best) return;
     console.log('[player] legenda: ' + (best.label || best.lang) + (sel && sel !== best ? ' (o player tinha escolhido ' + (sel.label || sel.lang) + ')' : ''));
-    if (best !== sel) window.Player.select(2, best.group, best.index);
+    if (best.ext || best !== sel) selectText(best);
+  }
+  function selectText(t) {
+    if (t && t.ext) { useExt(t.group - 1000); return; }
+    stopExt();
+    if (!t) window.Player.select(2, -1, -1);
+    else window.Player.select(2, t.group, t.index);
+  }
+
+  // MARK: - Audio: the film's own language, then English, then Portuguese (or Portuguese first, in Settings).
+  // A dub in a third language or a commentary track never plays by itself.
+
+  function audioOrder(t) {
+    var o = Ranking.lang(t && t.lang || ''), l = SET.audioLang === 1 ? ['pt', o, 'en'] : [o, 'en', 'pt'], out = [];
+    for (var i = 0; i < l.length; i++) if (l[i] && out.indexOf(l[i]) < 0) out.push(l[i]);
+    return out;
+  }
+  function audioScore(x, order) {
+    var l = Ranking.lang(x.lang), label = x.label || '';
+    if (/comment|coment|descri|\bAD\b/i.test(label)) return -50;
+    var i = order.indexOf(l), s = i >= 0 ? 100 - i * 20 : !l ? 35 : 0;   // no language: usually the original
+    if (l === 'pt' && /Portugal|PT-PT|Europe/i.test(label + ' ' + (x.lang || ''))) s -= 5;
+    if (x.selected) s += 3;
+    return s + Math.min(x.channels || 0, 6) * 0.1;
+  }
+  function pickAudio(list) {
+    P.audioPicked = true;
+    var order = audioOrder(P.t), best = null, bs = -1e9, sel = null;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].selected) sel = list[i];
+      if (list[i].supported === false) continue;
+      var sc = audioScore(list[i], order);
+      if (sc > bs) { bs = sc; best = list[i]; }
+    }
+    if (!best || best === sel) return;
+    console.log('[player] áudio: ' + (best.lang || '?') + ' (ordem ' + order.join(' > ') + (sel ? ', o player tinha ' + (sel.lang || '?') : '') + ')');
+    window.Player.select(1, best.group, best.index);
+    best.selected = true; if (sel) sel.selected = false;
+  }
+
+  // MARK: - OpenSubtitles' files, drawn by the page, and their auto-sync (subs.js)
+
+  // P.ext: the file on screen: {i (in P.stream.subs), cues, off (ms), ratio, synced (times), z, manual}.
+  function extEntries() {
+    var subs = P.stream && P.stream.subs || [], out = [];
+    for (var j = 0; j < subs.length; j++)
+      out.push({group: 1000 + j, index: 0, lang: subs[j].lang, label: subs[j].label, mime: 'text/srt', selected: !!(P.ext && P.ext.i === j),
+        supported: true, id: 'ext' + j, forced: false, ext: true, best: !!subs[j].best});
+    return out;
+  }
+  function subFile(sub, done) {
+    if (sub.cues) { done(sub.cues); return; }
+    if (sub.wait) { sub.wait.push(done); return; }
+    sub.wait = [done];
+    var x = new XMLHttpRequest();
+    x.open('GET', sub.url, true);
+    x.timeout = 15000;
+    x.onreadystatechange = function () {
+      if (x.readyState !== 4) return;
+      sub.cues = x.status === 200 ? Subs.parse(x.responseText || '') : [];
+      console.log('[legenda] ' + sub.label + ': ' + sub.cues.length + ' falas');
+      var w = sub.wait; sub.wait = null;
+      for (var i = 0; i < w.length; i++) w[i](sub.cues);
+    };
+    x.send();
+  }
+  function useExt(j, keep) {
+    var st = P.stream, sub = st && st.subs && st.subs[j];
+    if (!sub) return;
+    var old = P.ext;
+    // The file's own track off screen: the page draws this one. Samsung can't hear the film, so that track keeps
+    // running unseen as the clock to line this one up with (startRef).
+    if (window.Player.speech || !P.ref) window.Player.select(2, -1, -1);
+    var e = P.ext = {i: j, cues: null, off: keep ? keep.off : 0, ratio: keep ? keep.ratio : 1, synced: keep ? 1 : 0, z: keep ? keep.z : 0,
+                     manual: false, lastTry: keep ? now() : 0, shown: null, compared: !!(old && old.compared)};
+    $('#player .subs').innerHTML = '';
+    subFile(sub, function (cues) { if (P.ext === e) e.cues = cues; });
+    if (!window.Player.speech && !P.ref) startRef();
+    clearInterval(P.extTimer);
+    P.extTimer = setInterval(drawExt, 100);
+    if (P.tracks) for (var k = 0; k < P.tracks.text.length; k++) P.tracks.text[k].selected = P.tracks.text[k].group === 1000 + j;
+  }
+  function stopExt() {
+    if (!P.ext && !P.ref) return;
+    P.ext = null; P.ref = null;
+    clearInterval(P.extTimer);
+    $('#player .subs').innerHTML = '';
+  }
+  // Where the film is now, between the player's answers (four a second).
+  function playPos() { return P.pos + (P.paused || !P.clock ? 0 : Math.min(1, (now() - P.clock) / 1000)); }
+  function drawExt() {
+    var e = P.ext;
+    if (!e || state.screen !== 'player') return;
+    var t = e.cues ? Subs.at(e.cues, playPos() * 1000, e.off, e.ratio) : '';
+    if (t === e.shown) return;
+    e.shown = t;
+    $('#player .subs').innerHTML = t ? '<span>' + esc(t).replace(/\n/g, '<br>') + '</span>' : '';
+  }
+  function startRef() {
+    var own = P.tracks && P.tracks.text || [], ref = null;
+    for (var i = 0; i < own.length; i++) {
+      var t = own[i];
+      if (t.ext || t.forced || /forced|for[cç]ad/i.test(t.label || '')) continue;
+      if (!ref || /^(en|eng)/.test(t.lang || '')) ref = t;
+    }
+    if (!ref || !window.Player.reference) return;
+    window.Player.reference(ref.group);
+    P.ref = {cues: [], from: P.pos * 1000};
+    console.log('[legenda] referência pra sincronia: faixa ' + (ref.lang || ref.group) + ' do arquivo');
+  }
+  // What the film says lately (the last 5 minutes): the voice band on the Fire TV, the file's own track's lines on Samsung.
+  function syncSignal() {
+    var to = P.pos * 1000, from = Math.max(0, to - 300000);
+    if (window.Player.speech) {
+      var hex = '';
+      try { hex = window.Player.speech(Math.round(from), Math.round(to)); } catch (err) {}
+      return hex ? Subs.feature(Subs.fromHex(hex, from)) : null;
+    }
+    if (!P.ref) return null;
+    var f = Math.max(from, P.ref.from);
+    return to - f >= 60000 ? Subs.fromCues(P.ref.cues, f, to) : null;
+  }
+  function fmtOff(ms) { return (ms >= 0 ? '+' : '−') + String(Math.abs(ms / 1000).toFixed(1)).replace('.', ',') + ' s'; }
+  // Every 20 s until it fits, then every 2.5 min (a film's drift); "force" from the menu, now.
+  function autoSync(force) {
+    var e = P.ext;
+    if (!e || !e.cues || !e.cues.length) return force ? 'a legenda ainda está carregando' : '';
+    if (!force && (SET.subSync === 1 || e.manual || now() - e.lastTry < (e.synced ? 150000 : 20000))) return '';
+    var sig = syncSignal();
+    if (!sig) return window.Player.speech || P.ref ? 'preciso ouvir mais um pouco do filme' : 'esta TV não ouve o áudio e o arquivo não tem legenda própria pra comparar';
+    e.lastTry = now();
+    var res = Subs.sync(sig, e.cues);
+    // Once enough is heard, the other files in the same language get a try too: this one may be for another cut.
+    if (!e.compared && (res && res.z >= 5 || (res ? res.heard : 0) >= 90)) compareSubs(e, sig, res && res.z >= 5 ? res : null);
+    if (!res || res.z < 5) {
+      console.log('[legenda] sincronia: sem certeza ainda' + (res ? ' (z ' + res.z.toFixed(1) + ', ' + fmtOff(res.off) + ')' : ''));
+      return 'não deu pra ter certeza ainda';
+    }
+    var was = e.off;
+    if (e.synced && !force && Math.abs(res.off - was) < 250 && res.ratio === e.ratio) { e.z = res.z; return ''; }
+    e.off = res.off; e.ratio = res.ratio; e.z = res.z; e.synced++; e.manual = false; e.shown = null;
+    console.log('[legenda] sincronia: ' + fmtOff(res.off) + (res.ratio !== 1 ? ' · ' + (res.ratio > 1 ? '25→23,976' : '23,976→25') + ' fps' : '') +
+      ' · z ' + res.z.toFixed(1) + ' · ' + Math.round(res.heard) + ' s ouvidos · ' + res.lines + ' falas');
+    if (force || (e.synced === 1 ? Math.abs(res.off) >= 300 || res.ratio !== 1 : Math.abs(res.off - was) >= 500)) toast('Legenda sincronizada (' + fmtOff(res.off) + ')');
+    return 'sincronizada (' + fmtOff(res.off) + ')';
+  }
+  // The other files in the same language, against the same stretch of film: the one that fits best stays.
+  function compareSubs(e, sig, mine) {
+    e.compared = true;
+    var subs = P.stream.subs, lang = subs[e.i].lang, others = [];
+    for (var j = 0; j < subs.length; j++) if (j !== e.i && subs[j].lang === lang) others.push(j);
+    subs[e.i].best = true;
+    if (!others.length) return;
+    var left = others.length, best = {i: e.i, res: mine || {z: 0}};
+    for (var k = 0; k < others.length; k++) (function (j) {
+      subFile(subs[j], function (cues) {
+        var res = cues.length ? Subs.sync(sig, cues) : null;
+        if (res && res.z >= 5 && res.z > best.res.z + 1) best = {i: j, res: res};
+        if (--left || P.ext !== e) return;
+        if (best.i === e.i) return;
+        subs[e.i].best = false; subs[best.i].best = true;
+        console.log('[legenda] ' + subs[best.i].label + ' encaixa melhor (z ' + best.res.z.toFixed(1) + (mine ? ' contra ' + mine.z.toFixed(1) : '') + '): troquei');
+        useExt(best.i, best.res);
+        toast('Troquei pra legenda que encaixa melhor (' + fmtOff(best.res.off) + ')');
+      });
+    })(others[k]);
+  }
+  function shiftExt(ms) {
+    var e = P.ext;
+    if (!e) return;
+    e.off += ms; e.manual = true; e.shown = null;
+    toast('Legenda ' + fmtOff(e.off));
   }
 
   // The stream broke: the next one takes over at the same position, without the person doing anything.
@@ -1966,6 +2331,23 @@
       return;
     }
     var i = P.list.indexOf(P.stream), next = P.list[i + 1];
+    if (!next && !P.triedP2P) {
+      // Every debrid link failed (TorBox down?): the backup sources take over, at the same position.
+      P.triedP2P = true;
+      var id = P.id;
+      toast(why + '. Procurando fontes P2P de backup…');
+      p2p(P.id, P.s, P.e, function (list) {
+        if (state.screen !== 'player' || P.id !== id) return;
+        var fresh = list.slice(0, 5);
+        if (!fresh.length) { toast('Nenhuma fonte de backup'); stopPlayer(); return; }
+        P.list = P.list.concat(fresh); P.stream = fresh[0];
+        if (P.rec) { P.rec.kept = false; P.rec.fallbacks++; saveLog(); }
+        toast('Indo pelo backup P2P: ' + Ranking.label(P.stream));
+        loadSubs(P.stream, P.id, P.s, P.e);
+        openNative(P.pos);
+      });
+      return;
+    }
     if (!next) { toast(why + ' e não há outra fonte'); stopPlayer(); return; }
     P.stream = next; loadSubs(next, P.id, P.s, P.e);
     if (P.rec) { P.rec.kept = false; P.rec.fallbacks++; saveLog(); }
@@ -2007,7 +2389,9 @@
       // or presses in a row each start from the old position.
       var at = st.pos != null ? st.pos / 1000 : null;
       if (at != null && P.seek && (Math.abs(at - P.seek.to) < 2 || now() - P.seek.at > 3000)) P.seek = null;
-      if (at != null && !P.seek) P.pos = at;
+      if (at != null && !P.seek) {
+        P.pos = at; P.clock = now();
+      }
       if (st.dur > 0) P.dur = st.dur / 1000;
       // The picture is moving, so nothing is loading: the spinner goes, even if an event got lost on the way.
       if (at != null) {
@@ -2019,6 +2403,7 @@
       }
       if (now() - (P.savedAt || P.rec.at) > 30000) saveProgress();
       if (now() - (P.posAt || 0) > 5000) { P.posAt = now(); rememberPos(); }
+      if (P.ext && !P.paused) autoSync(false);
     } else if (!P.paused) P.pos += 0.25;
     // A stream that breaks: Media3 reports the error (or the buffer stalls for 6 s); the next stream takes over at
     // the same position, without the person doing anything.
@@ -2151,6 +2536,7 @@
   function osd(on) {
     var o = $('#player .osd');
     o.className = 'osd' + (on ? ' on' : '');
+    if (on) renderOsd();
     clearTimeout(P.osdTimer);
     if (on && !P.paused) P.osdTimer = setTimeout(function () { if (!sheet.open && !P.tabs) { osd(false); repaint(); } }, 4500);
   }
@@ -2160,10 +2546,13 @@
     if (state.screen !== 'player') return;
     var pos = P.scrub ? P.scrub.to : P.pos;
     var pct = P.dur ? Math.min(1, pos / P.dur) : 0;
-    $('#player .bar .fill').style.width = (pct * 100) + '%';
-    $('#player .bar .head').style.left = (pct * 100) + '%';
-    $('#player .times .at').textContent = clock(pos) + (P.scrub ? (P.scrub.dir > 0 ? '  ▸▸' : '  ◂◂') : P.paused ? '  ❚❚' : '');
-    $('#player .times .left').textContent = '-' + clock(P.dur - pos);
+    // Hidden, the bar would still cost a layout four times a second over the film: osd(true) draws it on showing.
+    if (P.scrub || osdOn()) {
+      $('#player .bar .fill').style.width = (pct * 100) + '%';
+      $('#player .bar .head').style.left = (pct * 100) + '%';
+      $('#player .times .at').textContent = clock(pos) + (P.scrub ? (P.scrub.dir > 0 ? '  ▸▸' : '  ◂◂') : P.paused ? '  ❚❚' : '');
+      $('#player .times .left').textContent = '-' + clock(P.dur - pos);
+    }
     var pills = $('#player .pills'), want = pillNames();
     if (pills.children.length !== want.length) {
       pills.innerHTML = '';
@@ -2215,13 +2604,39 @@
       list.push({a: t.label || langName(t.lang) || 'Faixa ' + (i + 1), chk: t.selected,
         b: kind === 1 ? (t.mime || '').replace('audio/', '').toUpperCase() + (t.channels ? ' · ' + t.channels + ' canais' : '') + (t.supported ? '' : ' · não toca')
                       : (ext ? 'Externa' : 'Do próprio arquivo · em sincronia') + (t.lang ? ' · ' + t.lang : ''),
-        act: (function (t) { return function () { window.Player.select(kind, t.group, t.index); closeSheet(); }; })(t)});
+        tag: t.ext && t.best && P.ext ? 'MELHOR' : '',
+        act: (function (t) { return function () {
+          if (kind === 1) { P.audioManual = true; window.Player.select(1, t.group, t.index); }
+          else selectText(t);
+          closeSheet();
+        }; })(t)});
+      if (kind === 2 && ext) list[list.length - 1].b = 'OpenSubtitles · ' + (t.lang || '') + (P.ext && P.ext.i === t.group - 1000 ? ' · ' + extState() : '');
     }
     if (list.length < (kind === 2 ? 2 : 1)) list.push({a: 'Ainda carregando as faixas…', off: true});
+    if (kind === 2 && P.ext) {
+      list.push({head: 'Sincronia desta legenda'});
+      list.push({a: 'Sincronizar agora', b: 'compara as falas com o ' + (window.Player.speech ? 'áudio do filme' : 'tempo da legenda do arquivo'),
+        act: function () { var m = autoSync(true); toast('Legenda: ' + m); reopenSubs(); }});
+      list.push({a: 'Mostrar mais cedo', val: '−0,25 s', act: function () { shiftExt(-250); reopenSubs(); }});
+      list.push({a: 'Mostrar mais tarde', val: '+0,25 s', act: function () { shiftExt(250); reopenSubs(); }});
+    }
     return list;
   }
+  function extState() {
+    var e = P.ext;
+    if (!e.cues) return 'carregando';
+    if (e.manual) return 'ajustada à mão (' + fmtOff(e.off) + ')';
+    if (e.synced) return 'sincronizada (' + fmtOff(e.off) + ')';
+    return SET.subSync === 1 ? 'sincronia automática desligada' : 'sincronizando…';
+  }
+  function reopenSubs() {
+    var i = sheet.i;
+    openSheet('Legendas', subsItems());
+    sheet.i = Math.min(i, sheet.items.length - 1); renderSheet();
+  }
   function langName(l) {
-    return {'pt-BR': 'Português (Brasil)', 'pt': 'Português', 'por': 'Português', 'pob': 'Português (Brasil)', 'en': 'English', 'eng': 'English', 'es': 'Español', 'spa': 'Español'}[l] || l;
+    if (/^(pt-br|pob)$/i.test(l || '')) return 'Português (Brasil)';
+    return Ranking.langName(Ranking.lang(l)) || l;
   }
 
   function subsItems() {
@@ -2304,6 +2719,7 @@
   function seekBy(sec) {
     P.pos = Math.max(0, Math.min(P.dur - 1, P.pos + sec));
     if (REAL) { P.seek = {to: P.pos, at: now()}; window.Player.seekTo(Math.round(P.pos * 1000)); }
+    if (P.ref) { P.ref.cues = []; P.ref.from = P.pos * 1000 + 1000; }   // the Samsung reference starts over after a seek
   }
 
   // Left and right scrub, as on the streaming apps: the film pauses, the bar moves on its own (10 s a press; held,
@@ -2376,7 +2792,7 @@
         '<div class="t1">' + esc(P.t.title) + (P.s ? ' · T' + P.s + ' E' + P.e : '') + '</div>' +
         '<div class="t3">' + metaLine(P.t) + '</div>' +
         '<div class="t2">' + esc(P.t.desc) + '</div>' +
-        '<div class="t3">' + esc(Ranking.label(P.stream)) + ' · ' + esc(P.stream.group) + ' · ⚡ TorBox</div></div></div>';
+        '<div class="t3">' + esc(Ranking.label(P.stream)) + ' · ' + esc(P.stream.group) + ' · ' + esc(via(P.stream)) + '</div></div></div>';
     } else {
       var n = P.t.seasons[P.s - 1], h = '<div class="eps">';
       for (var e = 1; e <= n; e++) h += '<span class="' + (e === P.e ? 'on' : '') + '">' + e + '</span>';
@@ -2404,6 +2820,7 @@
   // Leaving playback opens the title's page (HIG), where Continue now carries the new position.
   function stopPlayer() {
     clearInterval(P.tick);
+    stopExt();
     if (P.scrub) { clearTimeout(P.scrub.timer); P.scrub = null; }
     rememberPos();
     if (REAL) { saveProgress(); scrobble('stop'); window.Player.stop(); document.body.className = ''; }
@@ -2468,6 +2885,7 @@
   }
   window.addEventListener('resize', fit);
   fit();
+  useKeptHome();
   buildRows();
   loadAddons();
   loadLibrary();

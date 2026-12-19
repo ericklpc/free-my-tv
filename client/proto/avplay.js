@@ -2,7 +2,8 @@
  * Samsung TVs (Tizen): the same window.Player the Fire TV app gives the page, on Samsung's own player (AVPlay).
  * The video plays on a plane under the page, which turns see-through while it plays (body.native), so the page keeps
  * drawing the controls, the menus and the subtitles, as on the Fire TV. Events go back through Native.player:
- * ready, firstFrame, buffering, stall, error, ended, tracks, cues, warm. Only loaded in the Tizen build, and only
+ * ready, firstFrame, buffering, stall, error, ended, tracks, cues, refcue, warm. OpenSubtitles' files are drawn by the
+ * page (proto.js: useExt); while one shows, the file's own subtitle track can run unseen as its sync reference. Only loaded in the Tizen build, and only
  * active when webapis.avplay is there.
  */
 (function () {
@@ -12,7 +13,7 @@
 
   var STALL_MS = 6000, START_MS = 25000;
   var S = {url: '', ready: false, preparing: false, wantPlay: false, rendered: false, openedAt: 0, start: 0,
-           last: -1, lastMoved: 0, buffering: false, ext: null, cue: '', subTimer: 0, extSubs: []};
+           last: -1, lastMoved: 0, buffering: false, ref: false, cue: '', subTimer: 0, startMs: START_MS, stallMs: STALL_MS};
 
   function now() { return Date.now ? Date.now() : +new Date(); }
   function emit(o) { if (window.Native && window.Native.player) window.Native.player(o); }
@@ -48,14 +49,15 @@
     clearTimeout(S.subTimer);
     try { av.stop(); } catch (e) {}
     try { av.close(); } catch (e) {}
-    S.url = ''; S.ready = S.preparing = S.wantPlay = S.rendered = false; S.ext = null; S.cue = ''; S.seeking = false; S.pending = null;
+    S.url = ''; S.ready = S.preparing = S.wantPlay = S.rendered = false; S.ref = false; S.cue = ''; S.seeking = false; S.pending = null;
   }
 
   // MARK: - Opening: paused and out of sight (preload), or playing
 
   function open(o, play) {
     var start = Math.max(0, o.startMs || 0);
-    S.extSubs = o.subtitles || [];
+    // A torrent (the backup sources, through a Stremio server) takes longer to start and to refill.
+    S.startMs = o.p2p ? 90000 : START_MS; S.stallMs = o.p2p ? 20000 : STALL_MS;
     if (play && o.url === S.url && (S.ready || S.preparing)) {
       // The title's page prepared it already: OK only presses play.
       S.openedAt = now(); S.wantPlay = true; S.rendered = false;
@@ -105,7 +107,6 @@
   function seek(ms) {
     ms = Math.max(0, ms);
     S.lastMoved = now() + 4000;
-    if (S.ext) extCue(ms);
     if (S.seeking) { S.pending = ms; return; }
     S.seeking = true;
     var done = function () {
@@ -129,13 +130,13 @@
         S.rendered = true;
         emit({type: 'firstFrame', ms: now() - S.openedAt});
       }
-      if (S.ext) extCue(ms);
     },
     onstreamcompleted: function () { emit({type: 'ended'}); },
     onerror: function (type) { emit({type: 'error', code: String(type), message: 'avplay'}); },
     onsubtitlechange: function (duration, text) {
-      if (S.ext) return;
-      showCue(strip(text || ''));
+      // Reference mode: the times only, for the page's auto-sync; nothing on screen.
+      if (S.ref) { if (text) emit({type: 'refcue', ms: S.last, dur: +duration || 0}); return; }
+      showCue(String(text || ''));   // as it comes: the page turns <br>, \N and newlines into lines (Subs.clean)
       clearTimeout(S.subTimer);
       S.subTimer = setTimeout(function () { showCue(''); }, Math.max(500, +duration || 3000));
     },
@@ -161,13 +162,13 @@
     saver(!!S.url && state === 'PLAYING');
     if (!S.wantPlay || !S.url) return;
     if (!S.rendered) {
-      if (now() - S.openedAt > START_MS) { emit({type: 'error', code: 'TIMEOUT', message: 'no picture in 25 s'}); S.wantPlay = false; }
+      if (now() - S.openedAt > S.startMs) { emit({type: 'error', code: 'TIMEOUT', message: 'no picture in 25 s'}); S.wantPlay = false; }
       return;
     }
-    if (state === 'PLAYING' && now() - S.lastMoved > STALL_MS) { S.lastMoved = now(); emit({type: 'stall', pos: S.last}); }
+    if (state === 'PLAYING' && now() - S.lastMoved > S.stallMs) { S.lastMoved = now(); emit({type: 'stall', pos: S.last}); }
   }, 1000);
 
-  // MARK: - Tracks: the file's audio and subtitles, plus OpenSubtitles' files, which the page draws itself
+  // MARK: - Tracks: the file's audio and subtitles (the page adds OpenSubtitles' files itself)
 
   function info(t) { try { return JSON.parse(t.extra_info || '{}'); } catch (e) { return {}; } }
 
@@ -189,57 +190,23 @@
           selected: !!on['TEXT' + t.index], supported: true, id: 't' + t.index, forced: false});
       }
     }
-    for (var j = 0; j < S.extSubs.length; j++) {
-      var s = S.extSubs[j];
-      text.push({group: 1000 + j, index: 0, lang: s.lang, label: s.label || 'OpenSubtitles', mime: 'text/srt',
-        selected: false, supported: true, id: 'ext' + j, forced: false});
-    }
     emit({type: 'tracks', audio: audio, text: text});
   }
 
-  function strip(t) { return t.replace(/<[^>]+>/g, '').replace(/\{\\[^}]*\}/g, '').replace(/\r/g, ''); }
   function showCue(t) { if (t !== S.cue) { S.cue = t; emit({type: 'cues', text: t}); } }
-
-  function time(t) {
-    var m = /(\d+):(\d+):(\d+)[,.](\d+)/.exec(t) || /()(\d+):(\d+)[,.](\d+)/.exec(t);
-    return m ? ((+m[1] || 0) * 3600 + +m[2] * 60 + +m[3]) * 1000 + +m[4] : 0;
-  }
-  function parse(text) {
-    var cues = [], blocks = text.replace(/\r/g, '').split(/\n\s*\n/);
-    for (var i = 0; i < blocks.length; i++) {
-      var lines = blocks[i].split('\n'), k = 0;
-      while (k < lines.length && lines[k].indexOf('-->') < 0) k++;
-      if (k >= lines.length) continue;
-      var p = lines[k].split('-->');
-      cues.push({a: time(p[0]), b: time(p[1]), t: strip(lines.slice(k + 1).join('\n')).replace(/^\s+|\s+$/g, '')});
-    }
-    return cues;
-  }
-  function extCue(ms) {
-    var c = S.ext.cues, t = '';
-    for (var i = 0; i < c.length; i++) if (ms >= c[i].a && ms <= c[i].b) { t = c[i].t; break; }
-    showCue(t);
-  }
-  function loadExt(j) {
-    var s = S.extSubs[j], x = new XMLHttpRequest(), want = {cues: []};
-    S.ext = want;
-    try { av.setSilentSubtitle(true); } catch (e) {}
-    x.open('GET', s.url, true);
-    x.onreadystatechange = function () {
-      if (x.readyState !== 4) return;
-      if (S.ext === want) want.cues = x.status === 200 ? parse(x.responseText || '') : [];
-      log('legenda externa: ' + want.cues.length + ' falas');
-    };
-    x.send();
-  }
 
   function select(type, group) {
     if (type === 1) { try { av.setSelectTrack('AUDIO', group); } catch (e) { log('audio ' + e); } return; }
     clearTimeout(S.subTimer); showCue('');
-    if (group < 0) { S.ext = null; try { av.setSilentSubtitle(true); } catch (e) {} return; }
-    if (group >= 1000) { loadExt(group - 1000); return; }
-    S.ext = null;
+    S.ref = false;
+    if (group < 0) { try { av.setSilentSubtitle(true); } catch (e) {} return; }
     try { av.setSilentSubtitle(false); av.setSelectTrack('TEXT', group); } catch (e) { log('text ' + e); }
+  }
+
+  // The file's own track, running unseen: its lines' times are the clock the page syncs OpenSubtitles' file to.
+  function reference(group) {
+    clearTimeout(S.subTimer); showCue('');
+    try { av.setSilentSubtitle(false); av.setSelectTrack('TEXT', group); S.ref = true; } catch (e) { log('reference ' + e); }
   }
 
   // MARK: - Trakt and warm-up, straight from the page: a Tizen app isn't held to CORS
@@ -299,6 +266,7 @@
     seekTo: seek,
     stop: close,
     select: select,
+    reference: reference,
     state: function () {
       var o = {};
       try {
