@@ -1,0 +1,175 @@
+# Builds the iPad app (ios/) as an unsigned .ipa. AltStore signs it on the device. The app carries no keys: you
+# sign in to Stremio inside it, so the .ipa is safe to publish.
+name: iOS
+on:
+  push:
+    paths: ['ios/**', '.github/workflows/ios.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  ipa:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          brew install xcodegen
+          pod --version || sudo gem install cocoapods
+          xcodebuild -version
+      - name: Project
+        working-directory: ios
+        run: |
+          xcodegen generate
+          pod install --repo-update
+      - name: Build
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild -workspace Sofa.xcworkspace -scheme Sofa -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -archivePath build/Sofa.xcarchive \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            MARKETING_VERSION=1.0.${{ github.run_number }} CURRENT_PROJECT_VERSION=${{ github.run_number }} SOFA_COMMIT=${GITHUB_SHA::7} \
+            archive | tee build.log | grep -E "error:|warning: .*Sofa/Sources|\*\* ARCHIVE" || true
+          test -d build/Sofa.xcarchive/Products/Applications/Sofa.app || { grep -E "error" build.log | head -50; exit 1; }
+      - name: IPA
+        working-directory: ios
+        run: |
+          mkdir -p build/Payload
+          cp -R build/Sofa.xcarchive/Products/Applications/Sofa.app build/Payload/
+          cd build && zip -qry Sofa.ipa Payload && ls -lh Sofa.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sofa-ipa
+          path: ios/build/Sofa.ipa
+      # The AltStore source: paste its address in AltStore → Sources and the app installs and updates from there.
+      - name: AltStore source
+        env:
+          RUN: ${{ github.run_number }}
+          REPO: ${{ github.repository }}
+        run: |
+          cp ios/Sofa/Assets.xcassets/AppIcon.appiconset/icon-1024.png ios/build/icon.png
+          python3 - <<'PY'
+          import json, os, datetime
+          run, repo = os.environ['RUN'], os.environ['REPO']
+          base = f"https://github.com/{repo}/releases/download/ipad/"
+          size = os.path.getsize('ios/build/Sofa.ipa')
+          date = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+          version = f"1.0.{run}"
+          desc = "O Sofá Player no iPad: entre com a sua conta do Stremio e veja a curadoria da semana, o Continuar assistindo e os seus addons, com o player do VLC."
+          app = {
+            "name": "Sofá", "bundleIdentifier": "io.sofa.player", "developerName": "Sofá",
+            "subtitle": "Cliente do Stremio", "localizedDescription": desc, "iconURL": base + "icon.png",
+            "tintColor": "#F05A96", "category": "entertainment", "screenshots": [],
+            "versions": [{"version": version, "buildVersion": run, "date": date, "size": size,
+                          "downloadURL": base + "Sofa.ipa", "minOSVersion": "16.0", "localizedDescription": f"Build {run}."}],
+            "version": version, "versionDate": date, "versionDescription": f"Build {run}.",
+            "downloadURL": base + "Sofa.ipa", "size": size,
+            "appPermissions": {"entitlements": [], "privacy": {}},
+          }
+          src = {"name": "Sofá", "identifier": "io.sofa.source", "subtitle": "Sofá para iPad",
+                 "sourceURL": base + "altstore.json", "iconURL": base + "icon.png", "tintColor": "#F05A96",
+                 "apps": [app], "news": []}
+          json.dump(src, open('ios/build/altstore.json', 'w'), ensure_ascii=False, indent=1)
+          PY
+          cat ios/build/altstore.json
+      # A prerelease, so it never becomes the "latest" release that TizenBrew reads.
+      - name: Prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete ipad --yes --cleanup-tag || true
+          gh release create ipad ios/build/Sofa.ipa ios/build/altstore.json ios/build/icon.png --prerelease --target "$GITHUB_SHA" \
+            --title "Sofá para iPad (${GITHUB_SHA::7})" \
+            --notes "Build ${{ github.run_number }} de ${GITHUB_REF_NAME}. Instale com a AltStore: abra este .ipa no iPad e compartilhe com a AltStore."
+
+  # Runs the app on an iPad simulator in demo mode (no account: public catalogs, the week's picks and public test
+  # videos) and publishes screenshots and the app's log on the prerelease `ipad-sim`.
+  simulator:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Project
+        working-directory: ios
+        run: |
+          brew install xcodegen
+          xcodegen generate
+          pod install --repo-update
+      - name: Simulator
+        run: |
+          RT=$(xcrun simctl list runtimes -j | python3 -c "import json,sys;r=[x for x in json.load(sys.stdin)['runtimes'] if x['platform']=='iOS' and x['isAvailable']];print(r[-1]['identifier'])")
+          DT=$(xcrun simctl list devicetypes -j | python3 -c "import json,sys;d=[x['identifier'] for x in json.load(sys.stdin)['devicetypes'] if 'iPad-Pro-13-inch' in x['identifier'] or 'iPad-Pro-12-9' in x['identifier']];print(d[-1])")
+          U=$(xcrun simctl create SofaPad "$DT" "$RT")
+          echo "SIM=$U" >> $GITHUB_ENV
+          echo "$RT $DT $U"
+          xcrun simctl boot "$U"
+          xcrun simctl bootstatus "$U" -b
+      - name: Build
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild -workspace Sofa.xcworkspace -scheme Sofa -configuration Debug -destination "id=$SIM" \
+            -derivedDataPath build/dd CODE_SIGNING_ALLOWED=NO build 2>&1 | tee sim-build.log | grep -E "error:|\*\* BUILD" || true
+          APP=$(find build/dd/Build/Products -name Sofa.app -maxdepth 2 | head -1)
+          test -n "$APP" || { grep -E "error" sim-build.log | head -40; exit 1; }
+          xcrun simctl install "$SIM" "$APP"
+      - name: Test videos
+        run: |
+          brew install ffmpeg >/dev/null
+          mkdir -p media && cd media
+          printf '1\n00:00:00,000 --> 00:01:00,000\nLegenda embutida em português\n\n2\n00:01:00,000 --> 00:02:00,000\nSegunda linha da legenda\n' > pt.srt
+          ffmpeg -loglevel error -f lavfi -i testsrc2=size=1920x1080:rate=24 -f lavfi -i "sine=frequency=440:sample_rate=48000" -i pt.srt -t 120 \
+            -map 0:v -map 1:a -map 1:a -map 2:s -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a ac3 -ac 6 -b:a 384k -c:s srt \
+            -metadata:s:a:0 language=eng -metadata:s:a:0 title=English -metadata:s:a:1 language=por -metadata:s:a:1 title="Português" \
+            -metadata:s:s:0 language=por demo-h264-ac3.mkv
+          ffmpeg -loglevel error -f lavfi -i testsrc=size=3840x2160:rate=24 -f lavfi -i "sine=frequency=660:sample_rate=48000" -t 60 \
+            -c:v libx265 -preset ultrafast -pix_fmt yuv420p -tag:v hvc1 -c:a dca -strict -2 -ac 6 demo-hevc-dts.mkv
+          ls -lh
+          # A server that answers Range requests, like the debrid CDNs: VLC seeks in MKV (python's http.server can't).
+          nohup npx --yes http-server -p 8765 -s . > ../http.log 2>&1 &
+          sleep 15 && curl -s -o /dev/null -w "%{http_code}\n" -r 1000-1999 http://127.0.0.1:8765/demo-h264-ac3.mkv
+      - name: Screenshots
+        run: |
+          mkdir -p shots
+          xcrun simctl status_bar "$SIM" override --time 9:41 --batteryState charged --batteryLevel 100 --wifiBars 3 || true
+          # Landscape: the Simulator app's Rotate Right (⌘→), when the runner lets System Events drive it.
+          open -a Simulator --args -CurrentDeviceUDID "$SIM" || true
+          sleep 8
+          rotate() { osascript -e 'tell application "Simulator" to activate' -e 'tell application "System Events" to key code 124 using command down' || echo "sem rotação"; sleep 3; }
+          shot() {  # name, screen, seconds
+            xcrun simctl terminate "$SIM" io.sofa.player 2>/dev/null || true
+            xcrun simctl launch --console-pty "$SIM" io.sofa.player -SofaDemo "$2" > "shots/$1.out" 2>&1 &
+            sleep "$3"
+            xcrun simctl io "$SIM" screenshot "shots/$1.png"
+          }
+          shot 1-login login 8
+          shot 2-home-retrato home 25
+          rotate
+          shot 3-home home 25
+          shot 4-filme detail 20
+          shot 5-serie series 20
+          shot 6-player-h264-dd51 player 35
+          shot 7-player-hevc-dts player2 35
+          shot 8-player-serie player3 40
+          shot 9-filme-fim detail-bottom 22
+          shot 10-serie-fim series-bottom 22
+          shot 11-filmes-aba films 25
+          xcrun simctl terminate "$SIM" io.sofa.player || true
+          pkill -f "simctl launch" || true
+          sleep 2
+          for f in shots/*.out; do echo "== $f"; grep -a "\[Sofa\]" "$f" | cut -c1-600; done > shots/log.txt
+          for f in shots/6-*.out; do echo "== $f"; grep -av "\[Sofa\] player:" "$f" | cut -c1-400 | head -400; done > shots/vlc.txt
+          rm shots/*.out
+          cat shots/log.txt | tail -80
+          ls -l shots
+      - name: Publish
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete ipad-sim --yes --cleanup-tag || true
+          gh release create ipad-sim shots/* --prerelease --target "$GITHUB_SHA" \
+            --title "Sofá iPad no simulador (${GITHUB_SHA::7})" --notes "Prints e log do modo demo no simulador de iPad." || true
