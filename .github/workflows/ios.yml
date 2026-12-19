@@ -32,7 +32,7 @@ jobs:
           xcodebuild -workspace Sofa.xcworkspace -scheme Sofa -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' -archivePath build/Sofa.xcarchive \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            CURRENT_PROJECT_VERSION=${{ github.run_number }} SOFA_COMMIT=${GITHUB_SHA::7} \
+            MARKETING_VERSION=1.0.${{ github.run_number }} CURRENT_PROJECT_VERSION=${{ github.run_number }} SOFA_COMMIT=${GITHUB_SHA::7} \
             archive | tee build.log | grep -E "error:|warning: .*Sofa/Sources|\*\* ARCHIVE" || true
           test -d build/Sofa.xcarchive/Products/Applications/Sofa.app || { grep -E "error" build.log | head -50; exit 1; }
       - name: IPA
@@ -45,13 +45,44 @@ jobs:
         with:
           name: Sofa-ipa
           path: ios/build/Sofa.ipa
+      # The AltStore source: paste its address in AltStore → Sources and the app installs and updates from there.
+      - name: AltStore source
+        env:
+          RUN: ${{ github.run_number }}
+          REPO: ${{ github.repository }}
+        run: |
+          cp ios/Sofa/Assets.xcassets/AppIcon.appiconset/icon-1024.png ios/build/icon.png
+          python3 - <<'PY'
+          import json, os, datetime
+          run, repo = os.environ['RUN'], os.environ['REPO']
+          base = f"https://github.com/{repo}/releases/download/ipad/"
+          size = os.path.getsize('ios/build/Sofa.ipa')
+          date = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+          version = f"1.0.{run}"
+          desc = "O Sofá Player no iPad: entre com a sua conta do Stremio e veja a curadoria da semana, o Continuar assistindo e os seus addons, com o player do VLC."
+          app = {
+            "name": "Sofá", "bundleIdentifier": "io.sofa.player", "developerName": "Sofá",
+            "subtitle": "Cliente do Stremio", "localizedDescription": desc, "iconURL": base + "icon.png",
+            "tintColor": "#F05A96", "category": "entertainment", "screenshots": [],
+            "versions": [{"version": version, "buildVersion": run, "date": date, "size": size,
+                          "downloadURL": base + "Sofa.ipa", "minOSVersion": "16.0", "localizedDescription": f"Build {run}."}],
+            "version": version, "versionDate": date, "versionDescription": f"Build {run}.",
+            "downloadURL": base + "Sofa.ipa", "size": size,
+            "appPermissions": {"entitlements": [], "privacy": {}},
+          }
+          src = {"name": "Sofá", "identifier": "io.sofa.source", "subtitle": "Sofá para iPad",
+                 "sourceURL": base + "altstore.json", "iconURL": base + "icon.png", "tintColor": "#F05A96",
+                 "apps": [app], "news": []}
+          json.dump(src, open('ios/build/altstore.json', 'w'), ensure_ascii=False, indent=1)
+          PY
+          cat ios/build/altstore.json
       # A prerelease, so it never becomes the "latest" release that TizenBrew reads.
       - name: Prerelease
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete ipad --yes --cleanup-tag || true
-          gh release create ipad ios/build/Sofa.ipa --prerelease --target "$GITHUB_SHA" \
+          gh release create ipad ios/build/Sofa.ipa ios/build/altstore.json ios/build/icon.png --prerelease --target "$GITHUB_SHA" \
             --title "Sofá para iPad (${GITHUB_SHA::7})" \
             --notes "Build ${{ github.run_number }} de ${GITHUB_REF_NAME}. Instale com a AltStore: abra este .ipa no iPad e compartilhe com a AltStore."
 
@@ -97,8 +128,9 @@ jobs:
           ffmpeg -loglevel error -f lavfi -i testsrc=size=3840x2160:rate=24 -f lavfi -i "sine=frequency=660:sample_rate=48000" -t 60 \
             -c:v libx265 -preset ultrafast -pix_fmt yuv420p -tag:v hvc1 -c:a dca -strict -2 -ac 6 demo-hevc-dts.mkv
           ls -lh
-          nohup python3 -m http.server 8765 > ../http.log 2>&1 &
-          sleep 1 && curl -sI http://127.0.0.1:8765/demo-h264-ac3.mkv | head -1
+          # A server that answers Range requests, like the debrid CDNs: VLC seeks in MKV (python's http.server can't).
+          nohup npx --yes http-server -p 8765 -s . > ../http.log 2>&1 &
+          sleep 15 && curl -s -o /dev/null -w "%{http_code}\n" -r 1000-1999 http://127.0.0.1:8765/demo-h264-ac3.mkv
       - name: Screenshots
         run: |
           mkdir -p shots
