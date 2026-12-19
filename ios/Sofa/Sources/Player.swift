@@ -247,44 +247,71 @@ struct PlayerView: View {
             LinearGradient(colors: [.black.opacity(0.7), .clear, .clear, .black.opacity(0.8)], startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea().allowsHitTesting(false)
             VStack(spacing: 0) {
-                HStack(spacing: 14) {
-                    glassButton("xmark") { close() }
-                    Spacer()
-                    tracksMenu
-                    glassButton("rectangle.stack") { showSources = true }
-                }
-                .padding(.horizontal, 24).padding(.top, 16)
+                topBar
                 Spacer()
-                HStack(spacing: 70) {
-                    Button { pc.jump(-Settings.seek); bump() } label: { Image(systemName: seekIcon(back: true)).font(.system(size: 36, weight: .medium)) }
-                    Button { pc.toggle(); bump() } label: {
-                        Image(systemName: pc.playing ? "pause.fill" : "play.fill").font(.system(size: 52)).frame(width: 70)
-                    }
-                    Button { pc.jump(Settings.seek); bump() } label: { Image(systemName: seekIcon(back: false)).font(.system(size: 36, weight: .medium)) }
-                }
+                centerButtons
                 Spacer()
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(request.item.name).font(.title3.weight(.bold)).lineLimit(1)
-                    if !subtitle.isEmpty { Text(subtitle).font(.subheadline).foregroundColor(Theme.dim).lineLimit(1) }
-                    Scrubber(time: position, length: pc.length) { v, done in
-                        scrubbing = v
-                        bump()
-                        if done { pc.seek(to: v); scrubbing = nil }
-                    }
-                    .frame(height: 28)
-                    HStack {
-                        Text(Fmt.clock(position))
-                        Spacer()
-                        if let s = stream { Text(s.resLabel + (s.hdr.isEmpty ? "" : " · " + s.hdr[0]) + " · " + (s.audio.first ?? "")).foregroundColor(Theme.faint) }
-                        Spacer()
-                        Text("−" + Fmt.clock(max(0, pc.length - position)))
-                    }
-                    .font(.caption.monospacedDigit()).foregroundColor(Theme.dim)
-                }
-                .padding(.horizontal, 32).padding(.bottom, 24)
+                bottomBar
             }
         }
         .foregroundColor(.white)
+    }
+
+    private var topBar: some View {
+        HStack(spacing: 14) {
+            glassButton("xmark") { close() }
+            Spacer()
+            tracksMenu
+            glassButton("rectangle.stack") { showSources = true }
+        }
+        .padding(.horizontal, 24).padding(.top, 16)
+    }
+
+    private var centerButtons: some View {
+        HStack(spacing: 70) {
+            Button { pc.jump(-Settings.seek); bump() } label: {
+                Image(systemName: seekIcon(back: true)).font(.system(size: 36, weight: .medium))
+            }
+            Button { pc.toggle(); bump() } label: {
+                Image(systemName: pc.playing ? "pause.fill" : "play.fill").font(.system(size: 52)).frame(width: 70)
+            }
+            Button { pc.jump(Settings.seek); bump() } label: {
+                Image(systemName: seekIcon(back: false)).font(.system(size: 36, weight: .medium))
+            }
+        }
+    }
+
+    private var streamText: String {
+        guard let s = stream else { return "" }
+        var p = [s.resLabel]
+        if let h = s.hdr.first { p.append(h) }
+        if let a = s.audio.first { p.append(a) }
+        return p.joined(separator: " · ")
+    }
+
+    private func scrub(_ v: Double, _ done: Bool) {
+        scrubbing = v
+        bump()
+        if done { pc.seek(to: v); scrubbing = nil }
+    }
+
+    private var bottomBar: some View {
+        let pos: Double = position
+        let left: Double = max(0, pc.length - pos)
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(request.item.name).font(.title3.weight(.bold)).lineLimit(1)
+            if !subtitle.isEmpty { Text(subtitle).font(.subheadline).foregroundColor(Theme.dim).lineLimit(1) }
+            Scrubber(time: pos, length: pc.length, change: scrub).frame(height: 28)
+            HStack {
+                Text(Fmt.clock(pos))
+                Spacer()
+                Text(streamText).foregroundColor(Theme.faint)
+                Spacer()
+                Text("−" + Fmt.clock(left))
+            }
+            .font(.caption.monospacedDigit()).foregroundColor(Theme.dim)
+        }
+        .padding(.horizontal, 32).padding(.bottom, 24)
     }
 
     private func seekIcon(back: Bool) -> String {
