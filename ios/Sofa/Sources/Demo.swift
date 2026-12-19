@@ -40,7 +40,13 @@ enum Demo {
             VLCLibrary.shared().debugLoggingLevel = 3
         }
         model.library.seedDemo()
-        if s.hasPrefix("player") {
+        if s == "player3" {
+            Task {
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                guard let m = await Cinemeta.meta("series", series.id), let ep = m.1.first(where: { $0.season == 2 && $0.number == 3 }) else { return }
+                model.play(m.0, episode: ep, episodes: m.1, streams: Ranking.rank(streams, Settings.caps), from: 45)
+            }
+        } else if s.hasPrefix("player") {
             Task {
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
                 model.play(movie, streams: Ranking.rank(streams, Settings.caps), index: s == "player2" ? 1 : 0, from: 30)
@@ -50,8 +56,8 @@ enum Demo {
 
     static var path: [Item] {
         switch screen {
-        case "detail": return [movie]
-        case "series": return [series]
+        case "detail", "detail-bottom": return [movie]
+        case "series", "series-bottom": return [series]
         default: return []
         }
     }

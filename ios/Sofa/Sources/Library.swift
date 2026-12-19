@@ -143,6 +143,16 @@ final class Library: ObservableObject {
         if !undo { Positions.clear(prefix: item.id) }
     }
 
+    /// An episode seen: the library moves on to the next one, as on the TVs.
+    func markEpisodeSeen(_ item: Item, _ ep: Episode, next: Episode?) {
+        var it = base(item, temp: true)
+        it["state"]["timeOffset"] = 0
+        it["state"]["lastWatched"] = .string(Self.now())
+        it["state"]["video_id"] = .string(next?.id ?? ep.id)
+        commit(it)
+        Positions.clear(prefix: ep.id)
+    }
+
     /// Called every 30 s, on pause and on leaving the player, like Stremio's own player.
     func saveProgress(_ item: Item, videoId: String, pos: Double, dur: Double, watchedMs: Double) {
         guard item.isImdb, dur > 0 else { return }

@@ -91,8 +91,14 @@ struct SettingsView: View {
     @AppStorage("maxRes") private var maxRes = 0
     @AppStorage("ptAudio") private var ptAudio = false
     @AppStorage("preferSdr") private var preferSdr = false
-    @AppStorage("subsPt") private var subsPt = true
     @AppStorage("binge") private var binge = true
+    @AppStorage("notice") private var notice = 0
+    @AppStorage("intro") private var intro = 0
+    @AppStorage("seek") private var seek = 0
+    @AppStorage("subLang") private var subLang = 0
+    @AppStorage("subLang2") private var subLang2 = 0
+    @AppStorage("subSize") private var subSize = 0
+    @AppStorage("subBg") private var subBg = 0
     @AppStorage("picksURL") private var picksURL = "https://ericklpc.github.io/free-my-tv/picks.json"
 
     private var version: String {
@@ -103,16 +109,42 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section("Reprodução") {
-                Picker("Qualidade", selection: $maxRes) {
-                    Text("Automática (até 1080p)").tag(0)
-                    Text("Até 4K").tag(1)
-                    Text("Economizar dados (720p)").tag(2)
+                Toggle("Assistir em sequência", isOn: $binge)
+                Picker("Aviso do próximo episódio", selection: $notice) {
+                    Text("20 s antes do fim").tag(0); Text("35 s antes do fim").tag(1); Text("10 s antes do fim").tag(2)
                 }
-                Toggle("Preferir áudio em português", isOn: $ptAudio)
-                Toggle("Legenda em português automática", isOn: $subsPt)
-                Toggle("Preferir SDR a HDR", isOn: $preferSdr)
-                Toggle("Próximo episódio automático", isOn: $binge)
+                Picker("Abertura", selection: $intro) {
+                    Text("Mostrar o botão Pular").tag(0); Text("Pular sozinho").tag(1); Text("Não pular").tag(2)
+                }
+                Picker("Pulo com dois toques", selection: $seek) {
+                    Text("10 s").tag(0); Text("15 s").tag(1); Text("30 s").tag(2)
+                }
+                Picker("Qualidade máxima", selection: $maxRes) {
+                    Text("Automática (até 1080p)").tag(0); Text("Até 4K").tag(1); Text("Até 720p").tag(2)
+                }
+                Picker("HDR", selection: $preferSdr) {
+                    Text("HDR10 quando houver").tag(false); Text("Preferir SDR").tag(true)
+                }
             }
+            Section("Áudio") {
+                Picker("Idioma preferido", selection: $ptAudio) {
+                    Text("Original").tag(false); Text("Português").tag(true)
+                }
+            }
+            Section {
+                Picker("Idioma", selection: $subLang) {
+                    Text("Português (Brasil)").tag(0); Text("Português").tag(1); Text("Inglês").tag(2); Text("Desligadas").tag(3)
+                }
+                Picker("Segundo idioma", selection: $subLang2) {
+                    Text("Inglês").tag(0); Text("Português").tag(1); Text("Nenhum").tag(2)
+                }
+                Picker("Tamanho", selection: $subSize) {
+                    Text("Médio").tag(0); Text("Grande").tag(1); Text("Pequeno").tag(2)
+                }
+                Picker("Fundo", selection: $subBg) {
+                    Text("Contorno").tag(0); Text("Caixa escura").tag(1)
+                }
+            } header: { Text("Legendas") } footer: { Text("Tamanho e fundo valem a partir do próximo vídeo.") }
             Section("Addons da sua conta") {
                 if model.addons.isEmpty { Text("Carregando…").foregroundColor(Theme.dim) }
                 ForEach(model.addons) { a in

@@ -1,6 +1,7 @@
 name: Sofa
 options:
   bundleIdPrefix: io.sofa
+  developmentLanguage: pt-BR
   deploymentTarget:
     iOS: "16.0"
 settings:
@@ -28,6 +29,8 @@ targets:
       path: Sofa/Info.plist
       properties:
         CFBundleDisplayName: Sofá
+        CFBundleDevelopmentRegion: pt-BR
+        CFBundleLocalizations: [pt-BR]
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         SofaCommit: $(SOFA_COMMIT)

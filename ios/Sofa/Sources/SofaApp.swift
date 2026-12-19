@@ -58,17 +58,22 @@ struct RootView: View {
 
 struct MainTabs: View {
     @State private var homePath: [Item] = Demo.path
+    @State private var tab = Demo.screen == "films" ? 1 : 0
 
     var body: some View {
-        TabView {
+        TabView(selection: $tab) {
             NavigationStack(path: $homePath) { HomeView() }
-                .tabItem { Label("Início", systemImage: "play.tv") }
+                .tabItem { Label("Início", systemImage: "play.tv") }.tag(0)
+            NavigationStack { BrowseView(type: "movie") }
+                .tabItem { Label("Filmes", systemImage: "film") }.tag(1)
+            NavigationStack { BrowseView(type: "series") }
+                .tabItem { Label("Séries", systemImage: "tv") }.tag(2)
             NavigationStack { SearchView() }
-                .tabItem { Label("Buscar", systemImage: "magnifyingglass") }
+                .tabItem { Label("Buscar", systemImage: "magnifyingglass") }.tag(3)
             NavigationStack { LibraryView() }
-                .tabItem { Label("Biblioteca", systemImage: "rectangle.stack") }
+                .tabItem { Label("Biblioteca", systemImage: "rectangle.stack") }.tag(4)
             NavigationStack { SettingsView() }
-                .tabItem { Label("Ajustes", systemImage: "gearshape") }
+                .tabItem { Label("Ajustes", systemImage: "gearshape") }.tag(5)
         }
     }
 }

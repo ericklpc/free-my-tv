@@ -153,11 +153,15 @@ jobs:
           shot 5-serie series 20
           shot 6-player-h264-dd51 player 35
           shot 7-player-hevc-dts player2 35
+          shot 8-player-serie player3 40
+          shot 9-filme-fim detail-bottom 22
+          shot 10-serie-fim series-bottom 22
+          shot 11-filmes-aba films 25
           xcrun simctl terminate "$SIM" io.sofa.player || true
           pkill -f "simctl launch" || true
           sleep 2
           for f in shots/*.out; do echo "== $f"; grep -a "\[Sofa\]" "$f" | cut -c1-600; done > shots/log.txt
-          for f in shots/6-*.out shots/7-*.out; do echo "== $f"; grep -av "\[Sofa\] player:" "$f" | cut -c1-400 | head -400; done > shots/vlc.txt
+          for f in shots/6-*.out; do echo "== $f"; grep -av "\[Sofa\] player:" "$f" | cut -c1-400 | head -400; done > shots/vlc.txt
           rm shots/*.out
           cat shots/log.txt | tail -80
           ls -l shots

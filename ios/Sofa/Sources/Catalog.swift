@@ -14,6 +14,7 @@ struct Item: Identifiable, Hashable {
     var runtime: String = ""
     var desc: String = ""
     var why: String = ""           // the curation's reason, when it came from the picks
+    var tmdb: Int?
 
     var isSeries: Bool { type == "series" }
     var isImdb: Bool { id.hasPrefix("tt") }
@@ -48,6 +49,7 @@ struct Item: Identifiable, Hashable {
         rating = (m["imdbRating"].string ?? "").replacingOccurrences(of: ".", with: ",")
         runtime = m["runtime"].string ?? ""
         desc = m["description"].string ?? ""
+        tmdb = m["moviedb_id"].int ?? m["tmdb_id"].int
     }
 
     /// An entry of picks.json (TMDB paths for the art, Portuguese text).
@@ -65,6 +67,7 @@ struct Item: Identifiable, Hashable {
         if let m = p["runtime"].int, m > 0 { runtime = Fmt.minutes(m) }
         desc = p["desc"].string ?? ""
         why = p["why"].string ?? ""
+        tmdb = p["tmdb"].int
     }
 
     static func == (a: Item, b: Item) -> Bool { a.id == b.id && a.why == b.why }
@@ -87,24 +90,17 @@ struct Episode: Identifiable, Hashable {
 enum Cinemeta {
     static let base = "https://v3-cinemeta.strem.io"
 
-    static func catalog(_ type: String, _ id: String = "top", search: String? = nil) async -> [Item] {
+    static func catalog(_ type: String, _ id: String = "top", search: String? = nil, genre: String? = nil) async -> [Item] {
         var path = "\(base)/catalog/\(type)/\(id)"
         if let q = search, let e = q.addingPercentEncoding(withAllowedCharacters: .alphanumerics) { path += "/search=\(e)" }
+        if let g = genre, let e = g.addingPercentEncoding(withAllowedCharacters: .alphanumerics) { path += "/genre=\(e)" }
         guard let o = await Net.get(path + ".json") else { return [] }
         return o["metas"].array.compactMap { Item(meta: $0, type: type) }.filter { $0.poster != nil }
     }
 
     static func meta(_ type: String, _ id: String) async -> (Item, [Episode])? {
         guard let o = await Net.get("\(base)/meta/\(type)/\(id).json"), let item = Item(meta: o["meta"], type: type) else { return nil }
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let eps: [Episode] = o["meta"]["videos"].array.compactMap { v in
-            guard let vid = v["id"].string, let s = v["season"].int, let e = (v["episode"].int ?? v["number"].int), s > 0 else { return nil }
-            return Episode(id: vid, season: s, number: e, title: v["name"].string ?? v["title"].string ?? "Episódio \(e)",
-                           overview: v["overview"].string ?? v["description"].string ?? "", thumbnail: v["thumbnail"].url,
-                           released: v["released"].string.flatMap { iso.date(from: $0) })
-        }.sorted { ($0.season, $0.number) < ($1.season, $1.number) }
-        return (item, eps)
+        return (item, Meta.episodes(o["meta"]))
     }
 }
 
@@ -124,6 +120,8 @@ enum Genres {
                       "Thriller": "Suspense", "War": "Guerra", "Western": "Faroeste", "Reality-TV": "Reality",
                       "Talk-Show": "Talk show", "Game-Show": "Game show", "News": "Notícias"]
     static func pt(_ s: String) -> String { map[s] ?? s }
+    /// Back to Cinemeta's English name, for its genre catalogs.
+    static func en(_ s: String) -> String { map.first { $0.value == s && $0.key != "Science Fiction" }?.key ?? s }
 }
 
 enum Fmt {

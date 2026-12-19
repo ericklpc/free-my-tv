@@ -156,7 +156,9 @@ struct TitleLogo: View {
     }
 
     private var name: some View {
-        Text(item.name).font(.system(size: 40, weight: .heavy)).lineLimit(2).minimumScaleFactor(0.6)
+        Text(item.name).font(.system(size: 44, weight: .heavy)).lineLimit(2).minimumScaleFactor(0.6)
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: 560, alignment: .leading)
             .shadow(color: .black.opacity(0.4), radius: 8)
     }
 }
@@ -184,6 +186,7 @@ struct Shelf<Content: View>: View {
 }
 
 struct RowView: View {
+    @EnvironmentObject var model: AppModel
     let row: Row
     var subtitle: String? = nil
 
@@ -194,8 +197,36 @@ struct RowView: View {
                     if row.style == .wide { WideCard(item: it) } else { PosterCard(item: it) }
                 }
                 .buttonStyle(CardButtonStyle())
+                .simultaneousGesture(TapGesture().onEnded { model.used(row.key) })
             }
         }
+    }
+}
+
+/// Filmes and Séries: the same home, for one kind (the TVs' side menu has both).
+struct BrowseView: View {
+    @EnvironmentObject var model: AppModel
+    @EnvironmentObject var library: Library
+    let type: String
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 30) {
+                HeroCarousel(heroes: model.heroes(type))
+                let resume = library.resume.filter { $0.item.type == type }
+                if !resume.isEmpty {
+                    Shelf(title: "Continuar assistindo") { ForEach(resume) { ResumeCard(resume: $0) } }
+                }
+                ForEach(model.typeRows[type] ?? []) { RowView(row: $0) }
+                if model.typeRows[type] == nil { ProgressView().frame(maxWidth: .infinity).padding(.top, 120) }
+            }
+            .padding(.bottom, 40)
+        }
+        .ignoresSafeArea(edges: .top)
+        .background(Theme.bg)
+        .task { await model.loadType(type) }
+        .navigationDestination(for: Item.self) { DetailView(item: $0) }
+        .toolbar(.hidden, for: .navigationBar)
     }
 }
 

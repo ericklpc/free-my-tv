@@ -36,14 +36,21 @@ struct Hero: Identifiable {
     var resume: Library.Resume?
 }
 
-/// Settings, kept in UserDefaults (the views read them with @AppStorage).
+/// Settings, kept in UserDefaults (the views read them with @AppStorage). The same choices as the TVs' Ajustes.
 enum Settings {
     static var d: UserDefaults { .standard }
-    static var maxRes: Int { d.integer(forKey: "maxRes") }              // 0 auto (1080p) · 1 4K · 2 720p
+    private static func int(_ k: String) -> Int { d.integer(forKey: k) }
+    static var maxRes: Int { int("maxRes") }              // 0 auto (1080p) · 1 4K · 2 720p
     static var ptAudio: Bool { d.bool(forKey: "ptAudio") }
     static var preferSdr: Bool { d.bool(forKey: "preferSdr") }
-    static var subsPt: Bool { d.object(forKey: "subsPt") as? Bool ?? true }
     static var binge: Bool { d.object(forKey: "binge") as? Bool ?? true }
+    static var notice: Int { [20, 35, 10][int("notice") % 3] }               // seconds before the end
+    static var intro: Int { int("intro") }                // 0 button · 1 skip by itself · 2 never
+    static var seek: Double { [10, 15, 30][int("seek") % 3] }
+    static var subLang: Int { int("subLang") }            // 0 pt-BR · 1 pt · 2 en · 3 off
+    static var subLang2: Int { int("subLang2") }          // 0 en · 1 pt · 2 none
+    static var subSize: Int { int("subSize") }            // 0 medium · 1 large · 2 small
+    static var subBg: Int { int("subBg") }                // 0 outline · 1 dark box
     static var picksURL: String { d.string(forKey: "picksURL") ?? "https://ericklpc.github.io/free-my-tv/picks.json" }
     static var deck: Int {
         get { d.integer(forKey: "deck") }
@@ -56,6 +63,25 @@ enum Settings {
         c.ptAudio = ptAudio
         c.preferSdr = preferSdr
         return c
+    }
+    struct SubPref { let codes: [String]; let lang: String; let label: String }
+    /// Subtitle languages in order of preference, as OpenSubtitles' codes and a label.
+    static var subOrder: [SubPref] {
+        let ptbr = SubPref(codes: ["pob", "pt-br", "pb"], lang: "pt-BR", label: "Português (Brasil)")
+        let pt = SubPref(codes: ["por", "pt"], lang: "pt", label: "Português")
+        let en = SubPref(codes: ["eng", "en"], lang: "en", label: "English")
+        let firsts: [[SubPref]] = [[ptbr, pt], [pt, ptbr], [en], []]
+        let seconds: [[SubPref]] = [[en], [ptbr, pt], []]
+        var out = firsts[min(subLang, 3)]
+        for x in seconds[min(subLang2, 2)] where !out.contains(where: { $0.lang == x.lang }) { out.append(x) }
+        return out
+    }
+    /// VLC's subtitle look: size relative to the picture (bigger number, smaller text) and outline or a dark box.
+    static var vlcOptions: [String] {
+        var o = ["--freetype-rel-fontsize=\([22, 17, 27][min(subSize, 2)])", "--sub-margin=24"]
+        if subBg == 1 { o += ["--freetype-background-opacity=170", "--freetype-background-color=0", "--freetype-outline-thickness=0"] }
+        else { o += ["--freetype-outline-thickness=2"] }
+        return o
     }
 }
 
@@ -145,6 +171,68 @@ final class AppModel: ObservableObject {
         playing = r
     }
 
+    // MARK: - Filmes and Séries tabs
+
+    @Published private(set) var typeRows: [String: [Row]] = [:]
+
+    func loadType(_ type: String) async {
+        guard typeRows[type] == nil else { return }
+        let genres = type == "movie"
+            ? ["Action", "Comedy", "Drama", "Thriller", "Sci-Fi", "Horror", "Animation", "Romance", "Documentary", "Crime"]
+            : ["Drama", "Comedy", "Crime", "Sci-Fi", "Animation", "Documentary", "Mystery", "Reality-TV"]
+        var specs: [(String, String, () async -> [Item])] = [
+            ("\(type)-top", type == "movie" ? "Filmes em alta" : "Séries em alta", { await Cinemeta.catalog(type) }),
+            ("\(type)-rated", "Mais bem avaliados", { await Cinemeta.catalog(type, "imdbRating") }),
+        ]
+        for g in genres { specs.append(("\(type)-\(g)", Genres.pt(g), { await Cinemeta.catalog(type, "top", genre: g) })) }
+        for a in addons where !a.isCinemeta {
+            for c in a.catalogs where c.type == type {
+                specs.append(("\(a.id)/\(c.type)/\(c.id)", "\(c.name) · \(a.name)", { await addonCatalog(a, type: c.type, id: c.id) }))
+            }
+        }
+        let loaded = await withTaskGroup(of: (Int, [Item]).self, returning: [Int: [Item]].self) { g in
+            for (i, s) in specs.enumerated() { g.addTask { (i, await s.2()) } }
+            var out: [Int: [Item]] = [:]
+            for await (i, items) in g { out[i] = items }
+            return out
+        }
+        // The week's rows of this type (from the picks) go first, then the catalogs.
+        let mine = (rows + (picksRow.map { [$0] } ?? [])).filter { $0.key.hasPrefix("pk") || $0.key == "picks" }.compactMap { r -> Row? in
+            let items = r.items.filter { $0.type == type }
+            return items.count >= 6 ? Row(key: r.key, title: r.title, style: .poster, items: items) : nil
+        }
+        let cats: [Row] = specs.enumerated().compactMap { i, s in
+            guard let items = loaded[i], items.count >= 4 else { return nil }
+            return Row(key: s.0, title: s.1, style: type == "series" ? .wide : .poster, items: Array(items.prefix(40)))
+        }
+        typeRows[type] = mine + cats
+    }
+
+    func heroes(_ type: String) -> [Hero] {
+        var h: [Hero] = []
+        if let r = library.resume.first(where: { $0.item.type == type }) { h.append(Hero(item: r.item, kicker: "Continuar assistindo", why: r.leftText, resume: r)) }
+        for it in (picksRow?.items ?? []).filter({ $0.type == type }).prefix(4) { h.append(Hero(item: it, kicker: "Escolhido pra você", why: it.why)) }
+        if h.count < 3, let top = typeRows[type]?.first(where: { $0.key == "\(type)-top" }) {
+            for it in top.items.prefix(4 - h.count) { h.append(Hero(item: it, kicker: top.title, why: "")) }
+        }
+        return h
+    }
+
+    // MARK: - Rows you open climb, a little each time; the climb fades in about two weeks (as on the TVs).
+
+    func used(_ key: String) {
+        var u = UserDefaults.standard.dictionary(forKey: "sofa.rows") as? [String: Double] ?? [:]
+        u[key] = score(key) + 1
+        u[key + "@"] = Date().timeIntervalSince1970
+        UserDefaults.standard.set(u, forKey: "sofa.rows")
+    }
+
+    func score(_ key: String) -> Double {
+        let u = UserDefaults.standard.dictionary(forKey: "sofa.rows") as? [String: Double] ?? [:]
+        guard let s = u[key], let at = u[key + "@"] else { return 0 }
+        return s * pow(0.5, (Date().timeIntervalSince1970 - at) / (5 * 86400))
+    }
+
     func nextDeck() {
         Settings.deck += 1
         compose()
@@ -177,7 +265,10 @@ final class AppModel: ObservableObject {
             if k < catalogRows.count { out.append(catalogRows[k]) }
             if k < mine.count { out.append(mine[k]) }
         }
-        rows = out
+        // Rows used more climb (the date's rows stay on top).
+        let pinned = season.count
+        let rest = out[pinned...].enumerated().map { (i, r) in (r, Double(i) * 0.15 - score(r.key)) }.sorted { $0.1 < $1.1 }.map { $0.0 }
+        rows = Array(out[..<pinned]) + rest
 
         var h: [Hero] = []
         if let r = library.resume.first {
@@ -232,11 +323,10 @@ final class AppModel: ObservableObject {
         for base in sources.prefix(3) {
             if let o = await Net.get("\(base)/subtitles/\(type)/\(videoId)\(tail).json", timeout: 10) { all += o["subtitles"].array }
         }
-        let want = [(["pob", "pt-br", "pt-BR"], "pt-BR", "Português (Brasil)"), (["por", "pt"], "pt", "Português"), (["eng", "en"], "en", "English")]
         var out: [Subtitle] = []
-        for w in want {
-            if let s = all.first(where: { w.0.contains(($0["lang"].string ?? "").lowercased()) || w.0.contains($0["lang"].string ?? "") }), let u = s["url"].url {
-                out.append(Subtitle(url: u, lang: w.1, label: w.2))
+        for w in Settings.subOrder {
+            if let x = all.first(where: { w.codes.contains(($0["lang"].string ?? "").lowercased()) }), let u = x["url"].url {
+                out.append(Subtitle(url: u, lang: w.lang, label: w.label))
             }
         }
         return out
