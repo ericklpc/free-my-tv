@@ -75,6 +75,8 @@ public final class Playback implements Player.Listener {
     private ExoPlayer player;
     private long openedAt, bufferingSince;
     private boolean rendered, matchRate;
+    private long startLimit = START_MS, stallLimit = STALL_MS;
+    private Speech speech;   // the voice band of what plays, for the subtitles' auto-sync
     private String preloaded;   // the stream prepared paused on the title's page, so OK only has to press play
     private int modeBefore = -1;
     private Tracks tracks = Tracks.EMPTY;
@@ -129,7 +131,12 @@ public final class Playback implements Player.Listener {
         // A new player for every stream: reusing one makes Media3 flush the audio decoder, and the stick's Dolby
         // decoder fails the flush (MediaCodec 0x80001001), over and over.
         if (player != null) { player.release(); player = null; }
-        create();
+        // A torrent (the backup sources) takes longer: the metadata from the swarm first, then the first pieces.
+        boolean p2p = o.optBoolean("p2p");
+        startLimit = p2p ? 90000 : START_MS;
+        stallLimit = p2p ? 20000 : STALL_MS;
+        create(p2p, o.optJSONArray("audioLangs"));
+        speech.rebase(start);
         MediaItem.Builder item = new MediaItem.Builder().setUri(Uri.parse(url));
         JSONArray subs = o.optJSONArray("subtitles");
         if (subs != null) {
@@ -161,21 +168,31 @@ public final class Playback implements Player.Listener {
         surface.setVisibility(android.view.View.VISIBLE);
     }
 
-    private void create() {
+    private void create(boolean p2p, JSONArray audioLangs) {
         // Fast start over a debrid link: play after 1 s buffered, keep up to 50 s.
         DefaultLoadControl load = new DefaultLoadControl.Builder().setBufferDurationsMs(15000, 50000, 1000, 2000).build();
         DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory().setUserAgent("SofaPlayer/1.0")
-                .setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(8000).setReadTimeoutMs(8000);
+                .setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(8000).setReadTimeoutMs(p2p ? 60000 : 8000);
         // ON: the stick's own decoders first, ffmpeg only for what it lacks (DTS, TrueHD).
-        // The audio goes through Loudness, so every title plays at about the same volume.
+        // The audio goes through Loudness, so every title plays at about the same volume, and Speech listens for
+        // the subtitles' auto-sync (it hears the audio before Loudness changes it).
+        final Speech sp = speech = new Speech();
         DefaultRenderersFactory renderers = new DefaultRenderersFactory(activity) {
             @Override protected AudioSink buildAudioSink(Context context, boolean floatOutput, boolean playbackParams) {
-                return new DefaultAudioSink.Builder(context).setAudioProcessors(new AudioProcessor[] {new Loudness()}).build();
+                return new DefaultAudioSink.Builder(context).setAudioProcessors(new AudioProcessor[] {sp, new Loudness()}).build();
             }
         }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON).setEnableDecoderFallback(true);
         player = new ExoPlayer.Builder(activity, renderers).setLoadControl(load)
                 .setMediaSourceFactory(new DefaultMediaSourceFactory(activity).setDataSourceFactory(http)).build();
+        // Audio: the film's own language, then English, then Portuguese (the page's order, from TMDB), so a dub in
+        // a third language never plays by itself. The page checks again when the tracks come (pickAudio).
+        String[] langs = {"en", "pt"};
+        if (audioLangs != null && audioLangs.length() > 0) {
+            langs = new String[audioLangs.length()];
+            for (int i = 0; i < langs.length; i++) langs[i] = audioLangs.optString(i);
+        }
         player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
+                .setPreferredAudioLanguages(langs)
                 .setPreferredTextLanguages("pt-BR", "pt", "por", "en").setMaxVideoSize(3840, 2160).build());
         player.addListener(this);
         if (surface == null) {
@@ -194,12 +211,16 @@ public final class Playback implements Player.Listener {
         if (surface != null) surface.setVisibility(android.view.View.GONE);
         web.setBackgroundColor(Color.BLACK);
         restoreMode();
+        Torrents t = Torrents.peek();
+        if (t != null) t.release();   // the film closed: its torrent's data goes (the stick has little room)
     }
 
     private void release() {
         main.removeCallbacks(watch);
         if (player != null) { player.release(); player = null; }
         restoreMode();
+        Torrents t = Torrents.peek();
+        if (t != null) t.release();
     }
 
     private static String subtitleMime(String url, String format) {
@@ -298,12 +319,12 @@ public final class Playback implements Player.Listener {
         @Override public void run() {
             // A stall: buffering for 6 s after playback started. The page moves to the next stream.
             long t = SystemClock.elapsedRealtime();
-            if (player != null && bufferingSince > 0 && t - bufferingSince > STALL_MS) {
+            if (player != null && bufferingSince > 0 && t - bufferingSince > stallLimit) {
                 bufferingSince = 0;
                 emit(event("stall").put2("pos", player.getCurrentPosition()));
             }
             // Never got to the first frame: the link is dead or far too slow.
-            if (player != null && preloaded == null && !rendered && openedAt > 0 && t - openedAt > START_MS) {
+            if (player != null && preloaded == null && !rendered && openedAt > 0 && t - openedAt > startLimit) {
                 openedAt = 0;
                 emit(event("stall").put2("pos", player.getCurrentPosition()));
             }
@@ -353,6 +374,11 @@ public final class Playback implements Player.Listener {
     @Override public void onPlayerError(PlaybackException e) {
         Log.w(TAG, "error " + e.getErrorCodeName(), e);
         emit(event("error").put2("code", e.getErrorCodeName()).put2("message", String.valueOf(e.getMessage())));
+    }
+
+    // A seek: the audio after the flush starts at the new position (Speech's clock).
+    @Override public void onPositionDiscontinuity(Player.PositionInfo old, Player.PositionInfo now, int reason) {
+        if (reason == Player.DISCONTINUITY_REASON_SEEK && speech != null) speech.rebase(now.positionMs);
     }
 
     @Override public void onCues(CueGroup cues) {
@@ -453,9 +479,29 @@ public final class Playback implements Player.Listener {
                     return;
                 }
                 Tracks.Group g = tracks.getGroups().get(group);
+                if (t == C.TRACK_TYPE_AUDIO && speech != null) speech.rebase(player.getCurrentPosition());   // the new track starts here
                 player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon().setTrackTypeDisabled(t, false)
                         .setOverrideForType(new TrackSelectionOverride(g.getMediaTrackGroup(), index)).build());
             } });
+        }
+
+        /** The voice band heard between two moments of the film, for the subtitles' auto-sync (Speech.range). */
+        @JavascriptInterface public String speech(long fromMs, long toMs) {
+            Speech s = speech;
+            return s == null ? "" : s.range(fromMs, toMs);
+        }
+
+        /** Starts the torrent engine (the backup sources): {port, free}. "" when it can't. */
+        @JavascriptInterface public String torrents() {
+            try {
+                Torrents t = Torrents.get(new java.io.File(activity.getCacheDir(), "torrents"), new Torrents.Logger() {
+                    @Override public void log(String m) { Log.i(TAG, m); }
+                });
+                return new J().put2("port", t.port()).put2("free", t.free()).toString();
+            } catch (Throwable e) {
+                Log.w(TAG, "torrents", e);
+                return "";
+            }
         }
 
         /** {pos, dur, buffered, playing}: the page asks four times a second while the controls show. */

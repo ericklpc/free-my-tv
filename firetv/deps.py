@@ -20,7 +20,12 @@ import zipfile
 # Jellyfin's decoder 1.6.1+2 is built against Media3 1.7.1 (its POM asks for it), so that's ours.
 MEDIA3 = '1.7.1'
 FFMPEG = '1.6.1+2'
-ROOTS = [('androidx.media3', 'media3-exoplayer', MEDIA3), ('org.jellyfin.media3', 'media3-ffmpeg-decoder', FFMPEG)]
+# libtorrent4j: the torrent engine behind the backup sources (P2P, when the debrid is down). Its native library comes
+# in one jar per ABI (lib/<abi>/libtorrent4j.so).
+TORRENT = '2.1.0-39'
+ROOTS = [('androidx.media3', 'media3-exoplayer', MEDIA3), ('org.jellyfin.media3', 'media3-ffmpeg-decoder', FFMPEG),
+         ('org.libtorrent4j', 'libtorrent4j', TORRENT)]
+TORRENT_NATIVE = {'armeabi-v7a': 'libtorrent4j-android-arm', 'arm64-v8a': 'libtorrent4j-android-arm64'}
 # Annotations and the Kotlin library: nothing the player runs needs them, and they'd only make the APK bigger.
 SKIP = re.compile(r'^(org\.jetbrains\.kotlin|org\.jetbrains|com\.google\.code\.findbugs|org\.checkerframework|'
                   r'com\.google\.errorprone|com\.google\.j2objc|org\.jspecify):')
@@ -154,6 +159,16 @@ def main():
         with open(jar, 'wb') as f:
             f.write(data)
         jars.append(jar)
+    for abi, a in TORRENT_NATIVE.items():
+        data = cached(base('org.libtorrent4j', a, TORRENT) + '.jar')
+        if data is None:
+            print('deps: no %s, the backup sources won\'t start on %s' % (a, abi), file=sys.stderr)
+            continue
+        z = zipfile.ZipFile(io.BytesIO(data))
+        target = os.path.join(OUT, 'lib', abi, 'libtorrent4j.so')
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, 'wb') as f:
+            f.write(z.read('lib/%s/libtorrent4j.so' % abi))
     print('deps: %d libraries (%s)' % (len(jars), ', '.join('%s %s' % (k.split(':')[1], v) for k, v in sorted(chosen.items())
                                                             if packaging[k] != 'pom')), file=sys.stderr)
     print('\n'.join(jars))
