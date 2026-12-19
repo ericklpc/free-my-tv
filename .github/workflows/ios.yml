@@ -125,6 +125,7 @@ jobs:
           pkill -f "simctl launch" || true
           sleep 2
           for f in shots/*.out; do echo "== $f"; grep -a "\[Sofa\]" "$f" | cut -c1-600; done > shots/log.txt
+          for f in shots/6-*.out shots/7-*.out; do echo "== $f"; grep -av "\[Sofa\] player:" "$f" | cut -c1-400 | head -400; done > shots/vlc.txt
           rm shots/*.out
           cat shots/log.txt | tail -80
           ls -l shots

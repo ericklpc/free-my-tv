@@ -1,4 +1,5 @@
 import Foundation
+import MobileVLCKit
 
 /// Demo mode, for the simulator in CI (no Stremio account there): `-SofaDemo login|home|detail|series|player|player2`.
 /// It signs nothing in, seeds a Continue watching row, and plays public test videos as if an addon had sent them.
@@ -34,6 +35,10 @@ enum Demo {
 
     @MainActor static func start(_ model: AppModel) {
         guard let s = screen else { return }
+        if s.hasPrefix("player") {
+            VLCLibrary.shared().debugLogging = true
+            VLCLibrary.shared().debugLoggingLevel = 3
+        }
         model.library.seedDemo()
         if s.hasPrefix("player") {
             Task {
