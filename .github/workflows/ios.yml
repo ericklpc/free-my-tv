@@ -157,6 +157,7 @@ jobs:
           shot 9-filme-fim detail-bottom 22
           shot 10-serie-fim series-bottom 22
           shot 11-filmes-aba films 25
+          shot 12-faixas player-tracks 25
           xcrun simctl terminate "$SIM" io.sofa.player || true
           pkill -f "simctl launch" || true
           sleep 2

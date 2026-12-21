@@ -148,6 +148,7 @@ struct PlayerView: View {
     @State private var savedAt = Date()
     @State private var resolving = false
     @State private var showSources = false
+    @State private var showTracks = false
     @State private var segments: Segments?
     @State private var skippedAuto: Set<Double> = []
     @State private var upNextDismissed = false
@@ -201,6 +202,11 @@ struct PlayerView: View {
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
         .task { await start() }
+        .task {
+            guard Demo.screen == "player-tracks" else { return }
+            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            showTracks = true
+        }
         .onReceive(clock) { _ in tick() }
         .onChange(of: pc.failed) { f in if f { fallback() } }
         .onChange(of: pc.ended) { e in if e { finished() } }
@@ -326,23 +332,46 @@ struct PlayerView: View {
         }
     }
 
+    /// Audio and subtitles side by side in a popover, each a scrolling list (a Menu can't scroll past the screen).
     private var tracksMenu: some View {
-        Menu {
-            Section("Legendas") {
-                Button { pc.setSub(-1) } label: { if pc.subTrack == -1 { Label("Desligadas", systemImage: "checkmark") } else { Text("Desligadas") } }
-                ForEach(pc.subTracks.filter { $0.0 >= 0 }, id: \.0) { t in
-                    Button { pc.setSub(t.0) } label: { if t.0 == pc.subTrack { Label(t.1, systemImage: "checkmark") } else { Text(t.1) } }
-                }
-            }
-            Section("Áudio") {
-                ForEach(pc.audioTracks, id: \.0) { t in
-                    Button { pc.setAudio(t.0) } label: { if t.0 == pc.audioTrack { Label(t.1, systemImage: "checkmark") } else { Text(t.1) } }
-                }
-            }
-        } label: {
+        Button { showTracks = true; bump() } label: {
             Image(systemName: "captions.bubble").font(.system(size: 17, weight: .semibold)).frame(width: 44, height: 44)
                 .background(.ultraThinMaterial, in: Circle())
         }
+        .popover(isPresented: $showTracks, arrowEdge: .top) {
+            HStack(alignment: .top, spacing: 0) {
+                trackList("Áudio", pc.audioTracks, pc.audioTrack) { pc.setAudio($0) }
+                Divider()
+                trackList("Legendas", [(-1, "Desligadas")] + pc.subTracks.filter { $0.0 >= 0 }, pc.subTrack) { pc.setSub($0) }
+            }
+            .frame(width: 560, height: 420)
+            .preferredColorScheme(.dark)
+        }
+    }
+
+    private func trackList(_ title: String, _ tracks: [(Int32, String)], _ current: Int32, pick: @escaping (Int32) -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(title).font(.headline).padding(.horizontal, 18).padding(.top, 16).padding(.bottom, 8)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(tracks, id: \.0) { t in
+                            Button { pick(t.0); bump() } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "checkmark").font(.footnote.weight(.bold)).opacity(t.0 == current ? 1 : 0)
+                                    Text(TrackName.pretty(t.1)).multilineTextAlignment(.leading)
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.horizontal, 18).padding(.vertical, 11).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).id(t.0)
+                        }
+                    }
+                }
+                .onAppear { proxy.scrollTo(current, anchor: .center) }
+            }
+        }
+        .frame(maxWidth: .infinity)
     }
 
     private func skipButton(_ s: Segments.Skip) -> some View {
@@ -428,7 +457,7 @@ struct PlayerView: View {
         if Demo.on && Int(Date().timeIntervalSince1970 * 2) % 4 == 0 {
             Demo.log("player: estado \(pc.vlc.state.rawValue) tocando=\(pc.playing) \(Int(pc.time))s/\(Int(pc.length))s pular=\(skip?.label ?? "-") próximo=\(upNext?.code ?? "-") áudio=\(pc.audioTracks.map { $0.1 }) legendas=\(pc.subTracks.map { $0.1 })")
         }
-        if controls && pc.playing && scrubbing == nil && Date() > hideAt && !Demo.on { controls = false }
+        if controls && pc.playing && scrubbing == nil && !showTracks && !showSources && Date() > hideAt && !Demo.on { controls = false }
         if Date().timeIntervalSince(savedAt) > 30 && pc.playing { save() }
         if let s = skip, Settings.intro == 1, !skippedAuto.contains(s.from) {
             skippedAuto.insert(s.from)
@@ -523,5 +552,26 @@ struct Scrubber: View {
                 })
             .animation(.easeOut(duration: 0.15), value: dragging)
         }
+    }
+}
+
+/// VLC's track names ("Track 3 - [Arabic]", "SDH - [English]") as people say them: "Árabe", "Inglês (SDH)".
+enum TrackName {
+    private static let en = Locale(identifier: "en_US"), pt = Locale(identifier: "pt_BR")
+    private static let byName: [String: String] = {
+        var m: [String: String] = [:]
+        for c in Locale.isoLanguageCodes { if let n = en.localizedString(forLanguageCode: c) { m[n.lowercased()] = c } }
+        return m
+    }()
+
+    static func pretty(_ raw: String) -> String {
+        guard let open = raw.lastIndex(of: "["), let close = raw.lastIndex(of: "]"), open < close else { return raw }
+        var lang = String(raw[raw.index(after: open)..<close])
+        let base = lang.components(separatedBy: ",").first ?? lang
+        if let c = byName[base.lowercased()], let n = pt.localizedString(forLanguageCode: c) { lang = n.prefix(1).uppercased() + n.dropFirst() }
+        var label = raw[..<open].trimmingCharacters(in: .whitespaces)
+        if label.hasSuffix("-") { label = String(label.dropLast()).trimmingCharacters(in: .whitespaces) }
+        if label.range(of: #"^Track \d+$"#, options: .regularExpression) != nil || label.isEmpty { return lang }
+        return "\(lang) (\(label))"
     }
 }
