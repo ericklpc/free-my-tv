@@ -15,6 +15,7 @@ final class PlayerController: ObservableObject {
     @Published var subTracks: [(Int32, String)] = []
     @Published var audioTrack: Int32 = -1
     @Published var subTrack: Int32 = -1
+    private var addedLabels: [String] = []
 
     private var timer: Timer?
     private var openedAt = Date()
@@ -30,7 +31,7 @@ final class PlayerController: ObservableObject {
         if start > 5 { m.addOption(":start-time=\(Int(start))") }
         vlc.media = m
         time = start; length = 0; ended = false; failed = false; buffering = true; tracksRead = false
-        audioTracks = []; subTracks = []
+        audioTracks = []; subTracks = []; addedLabels = []
         openedAt = Date()
         vlc.play()
         timer?.invalidate()
@@ -68,14 +69,19 @@ final class PlayerController: ObservableObject {
             return zip(i, n).map { ($0, $1) }
         }
         audioTracks = pairs(vlc.audioTrackIndexes, vlc.audioTrackNames).filter { $0.0 >= 0 }
-        subTracks = pairs(vlc.videoSubTitlesIndexes, vlc.videoSubTitlesNames)
+        // Subtitles added from OpenSubtitles come last, as bare "Track N", in the order they were added: name them.
+        var subs = pairs(vlc.videoSubTitlesIndexes, vlc.videoSubTitlesNames)
+        let bare = subs.indices.filter { subs[$0].0 >= 0 && !subs[$0].1.contains("[") }
+        for (k, i) in bare.suffix(addedLabels.count).enumerated() { subs[i].1 = addedLabels[k] }
+        subTracks = subs
         audioTrack = vlc.currentAudioTrackIndex
         subTrack = vlc.currentVideoSubTitleIndex
     }
 
     func setAudio(_ i: Int32) { vlc.currentAudioTrackIndex = i; audioTrack = i }
     func setSub(_ i: Int32) { vlc.currentVideoSubTitleIndex = i; subTrack = i }
-    func addSubtitle(_ url: URL, select: Bool) {
+    func addSubtitle(_ url: URL, label: String, select: Bool) {
+        addedLabels.append(label)
         vlc.addPlaybackSlave(url, type: .subtitle, enforce: select)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.readTracks() }
     }
@@ -440,7 +446,7 @@ struct PlayerView: View {
             let ptAudio = Settings.ptAudio && s.pt
             for (i, sub) in list.enumerated() {
                 let on = i == 0 && Settings.subLang != 3 && !(ptAudio && sub.lang.hasPrefix("pt"))
-                pc.addSubtitle(sub.url, select: on)
+                pc.addSubtitle(sub.url, label: (sub.lang == "en" ? "Inglês" : sub.label) + " · OpenSubtitles", select: on)
             }
             Demo.log("legendas: " + list.map { $0.label }.joined(separator: ", "))
         }
@@ -571,7 +577,8 @@ enum TrackName {
         if let c = byName[base.lowercased()], let n = pt.localizedString(forLanguageCode: c) { lang = n.prefix(1).uppercased() + n.dropFirst() }
         var label = raw[..<open].trimmingCharacters(in: .whitespaces)
         if label.hasSuffix("-") { label = String(label.dropLast()).trimmingCharacters(in: .whitespaces) }
-        if label.range(of: #"^Track \d+$"#, options: .regularExpression) != nil || label.isEmpty { return lang }
+        if label.range(of: #"^Track \d+$"#, options: .regularExpression) != nil || label.isEmpty
+            || label.caseInsensitiveCompare(lang) == .orderedSame || label.caseInsensitiveCompare(base) == .orderedSame { return lang }
         return "\(lang) (\(label))"
     }
 }
