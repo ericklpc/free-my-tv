@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   ipa:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - name: Tools
@@ -89,7 +89,7 @@ jobs:
   # Runs the app on an iPad simulator in demo mode (no account: public catalogs, the week's picks and public test
   # videos) and publishes screenshots and the app's log on the prerelease `ipad-sim`.
   simulator:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - name: Project
